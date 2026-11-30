@@ -20,6 +20,8 @@ A apresentação pública é renderizada pelo `AuthGate` para visitantes sem ses
 
 A identidade usa senha derivada com scrypt e salt aleatório. A sessão usa um identificador aleatório de 256 bits e armazena no PostgreSQL apenas o hash SHA-256 do identificador. A aplicação entrega o identificador em um cookie `HttpOnly` e `SameSite=Strict`, com `Secure` e prefixo `__Host-` em produção. A sessão expira após 30 minutos de inatividade ou oito horas no total. Um novo login revoga a sessão apresentada, e logout revoga no banco.
 
+Novas senhas exigem uma letra maiúscula Unicode, um dígito de 0 a 9 e um caractere que não seja letra, número ou espaço. Não há tamanho mínimo adicional, nem exigência de minúscula; permanece o limite de 128 caracteres. A mesma validação é aplicada ao provisionamento e à ativação de novas identidades por convites de empresa ou equipe. Login e confirmação de identidades existentes preservam a compatibilidade com senhas anteriores, sem redefinição automática.
+
 A API exige a origem do painel nas chamadas que alteram estado. O login tem limite por IP, e as respostas de autenticação evitam cache e detalhes sobre falhas internas. Provisionamento, login e revogação explícita registram eventos por empresa junto com a mutação correspondente. O cadastro inicial usa um comando administrativo que cria vínculos sem alterar credenciais existentes.
 
 O CPF usado para entrar em uma empresa pertence ao vínculo do proprietário com aquela empresa. Sua alteração exige a senha atual, tem limite de tentativas e gera auditoria. O login lista contas candidatas somente após validar a senha. Cada escolha é conferida novamente contra os vínculos ativos antes de gerar a sessão. A mudança de papel do proprietário limpa o CPF vinculado.

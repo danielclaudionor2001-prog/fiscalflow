@@ -4,7 +4,10 @@ import { organizationDocumentSchema } from "../registrations/input.ts";
 
 export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email());
 export const organizationCnpjSchema = z.string().trim().min(1).max(32);
-export const newPasswordSchema = z.string().min(15).max(128);
+export const newPasswordSchema = z.string().max(128)
+  .regex(/\p{Lu}/u, "Inclua uma letra maiúscula.")
+  .regex(/[0-9]/, "Inclua um número.")
+  .regex(/[^\p{L}\p{N}\s]/u, "Inclua um caractere especial.");
 
 const credentials = z.strictObject({
   email: emailSchema,

@@ -7,7 +7,7 @@ import { hashPassword, newPasswordSchema, verifyPassword } from "./credentials.t
 
 export const activationInput = z.strictObject({
   code: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  password: newPasswordSchema,
+  password: z.string().min(1).max(128),
 });
 
 export async function activateOrganization(prisma: PrismaClient, { code, password }: z.infer<typeof activationInput>) {
@@ -19,6 +19,7 @@ export async function activateOrganization(prisma: PrismaClient, { code, passwor
   if (!invitation) throw new RequestError(404, "invitation-unavailable");
 
   const existing = await prisma.user.findUnique({ where: { email: invitation.email }, select: { id: true, passwordHash: true } });
+  if (!existing && !newPasswordSchema.safeParse(password).success) throw new RequestError(400, "invalid-password-requirements");
   const passwordHash = existing ? undefined : await hashPassword(password);
   if (existing && !await verifyPassword(password, existing.passwordHash)) {
     throw new RequestError(403, "activation-password-invalid");

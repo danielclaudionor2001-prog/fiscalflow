@@ -63,7 +63,7 @@ export async function activateTeamInvitation(prisma: PrismaClient, { code, passw
   if (!invitation || !employeeRole.safeParse(invitation.role).success) throw new RequestError(404, "invitation-unavailable");
   const existing = await prisma.user.findUnique({ where: { email: invitation.email }, select: { id: true, passwordHash: true } });
   if (existing && !await verifyPassword(password, existing.passwordHash)) throw new RequestError(403, "activation-password-invalid");
-  if (!existing && !newPasswordSchema.safeParse(password).success) throw new RequestError(400, "new-password-too-short");
+  if (!existing && !newPasswordSchema.safeParse(password).success) throw new RequestError(400, "invalid-password-requirements");
   const passwordHash = existing ? undefined : await hashPassword(password);
   const company = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id"=${invitation.organizationId} FOR UPDATE`;

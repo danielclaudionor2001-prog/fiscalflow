@@ -24,7 +24,7 @@ import { createRegistrationsRouter } from "../src/registrations/router.ts";
 import { testAuthority } from "./a1-fixture.ts";
 
 const origin = "https://painel.example.test";
-const password = randomBytes(24).toString("base64url");
+const password = "A1!" + randomBytes(24).toString("base64url");
 const testCnpj = () => randomBytes(6).toString("hex").toUpperCase() + "00";
 const maskCnpj = (value: string) => value.replace(/^(..)(...)(...)(....)(..)$/, "$1.$2.$3/$4-$5");
 
@@ -409,6 +409,29 @@ test("Celcoin Sandbox reconciles a lost response without reissuing or settling t
   assert.equal(accepted.status, 202);
   assert.equal((await accepted.json()).status, "PROCESSING");
   assert.equal(posts, 2);
+});
+
+test("password activation accepts short compliant passwords and preserves legacy credentials", async (t) => {
+  const { a, b, ownerB, emails, prisma, request } = await setup(t);
+  const email = randomUUID() + "@example.test"; emails.push(email);
+  const code = randomBytes(32).toString("base64url");
+  await prisma.organizationInvitation.create({ data: { organizationId: b.id, email, name: "Novo acesso de teste", tokenHash: createHash("sha256").update(code).digest("hex"), expiresAt: new Date(Date.now() + 60_000) } });
+  const claim = (invitation: string, value: string) => request("/auth/activate", "POST", undefined, { code: invitation, password: value });
+  const invalid = await claim(code, "lowercase-password-123!");
+  assert.equal(invalid.status, 400); assert.equal((await invalid.json()).code, "invalid-password-requirements");
+  assert.equal(await prisma.user.count({ where: { email } }), 0);
+  assert.equal((await claim(code, "A1!")).status, 200);
+  assert.equal((await request("/auth/login", "POST", undefined, { email, password: "A1!", organizationCnpj: b.cnpj })).status, 200);
+  assert.equal((await claim(code, "A1!")).status, 404);
+  const legacyHash = await hashPassword("123456");
+  await prisma.user.update({ where: { id: ownerB.id }, data: { passwordHash: legacyHash } });
+  const existingCode = randomBytes(32).toString("base64url");
+  await prisma.organizationInvitation.create({ data: { organizationId: a.id, email: ownerB.email, name: ownerB.name, tokenHash: createHash("sha256").update(existingCode).digest("hex"), expiresAt: new Date(Date.now() + 60_000) } });
+  assert.equal((await claim(existingCode, "wrong-password")).status, 403);
+  assert.equal((await claim(existingCode, "123456")).status, 200);
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: ownerB.id } })).passwordHash, legacyHash);
+  assert.equal((await request("/auth/login", "POST", undefined, { email: ownerB.email, password: "123456", organizationCnpj: b.cnpj })).status, 200);
+  assert.equal(await prisma.membership.count({ where: { userId: ownerB.id } }), 2);
 });
 
 test("the first platform owner invitation grants platform access to the exact tenant once", async (t) => {

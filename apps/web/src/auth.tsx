@@ -96,8 +96,8 @@ function ActivateAccount({ code, onClose, team = false }: { code: string; onClos
         setError("Este e-mail já tem cadastro. Informe sua senha atual do Fiscal Floow.");
       } else if (response.status === 429) {
         setError("Muitas tentativas. Aguarde alguns minutos.");
-      } else if (response.status === 400 && team) {
-        setError("Para um novo acesso, crie uma senha de pelo menos 15 caracteres.");
+      } else if (response.status === 400) {
+        setError("Para um novo acesso, use uma senha com pelo menos uma letra maiúscula, um número e um caractere especial.");
       } else {
         setError("Não foi possível ativar o acesso. Tente novamente.");
       }
@@ -115,10 +115,10 @@ function ActivateAccount({ code, onClose, team = false }: { code: string; onClos
       <p role="status">Entre com {activated.cnpj ? "o CNPJ " + formatDocument(activated.cnpj) : "o CPF cadastrado"}, o e-mail do convite e sua senha.</p>
       <button type="button" onClick={onClose}>Ir para o Fiscal Floow</button>
     </> : <>
-      <p>Crie uma senha de pelo menos 15 caracteres. Se já usa o Fiscal Floow, informe sua senha atual.</p>
+      <p>Crie uma senha com pelo menos uma letra maiúscula, um número e um caractere especial. Se já usa o Fiscal Floow, informe sua senha atual.</p>
       <form className="auth-form" onSubmit={activate}>
-        <label>Senha<input type="password" name="password" minLength={team ? 1 : 15} maxLength={128} autoComplete="new-password" required /></label>
-        <label>Repita a senha<input type="password" name="confirmation" minLength={team ? 1 : 15} maxLength={128} autoComplete="new-password" required /></label>
+        <label>Senha<input type="password" name="password" maxLength={128} autoComplete="new-password" required /></label>
+        <label>Repita a senha<input type="password" name="confirmation" maxLength={128} autoComplete="new-password" required /></label>
         {error && <p className="auth-error" role="alert">{error}</p>}
         <button disabled={busy}>{busy ? "Ativando…" : "Ativar acesso"}</button>
         <button type="button" className="button-secondary" disabled={busy} onClick={onClose}>Voltar</button>

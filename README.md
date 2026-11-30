@@ -57,7 +57,7 @@ Se perder o token do webhook, use **Redefinir token do webhook** na conexão do 
 
 ## Criar o primeiro acesso
 
-Com o banco local iniciado e as migrações aplicadas, use o comando administrativo a seguir com o CNPJ e os dados da empresa de desenvolvimento. A senha é solicitada no terminal sem eco e deve ter de 15 a 128 caracteres.
+Com o banco local iniciado e as migrações aplicadas, use o comando administrativo a seguir com o CNPJ e os dados da empresa de desenvolvimento. A senha é solicitada no terminal sem eco e deve conter uma letra maiúscula, um número e um caractere especial, sem mínimo fixo de tamanho. O limite técnico é de 128 caracteres. Espaço e letras acentuadas não contam como caractere especial; letras maiúsculas acentuadas são aceitas como maiúsculas. Senhas existentes continuam funcionando.
 
 ```sh
 npm run auth:provision -- --cnpj 12345678000100 --company "Empresa de desenvolvimento" --email admin@example.test --name "Responsável" --role OWNER
@@ -181,7 +181,7 @@ As listas de clientes e serviços aceitam `page` e `limit` e retornam `items` e 
 
 Em **Rascunhos**, selecione um cliente, informe a descrição e o valor e salve. Um serviço ativo pode preencher a descrição e o valor padrão. Todos os papéis podem consultar. `OWNER`, `ADMIN` e `OPERATOR` podem criar e editar, e `OWNER` e `ADMIN` podem excluir e abrir **Ver histórico**. A exclusão tira o rascunho da lista e preserva o histórico. O `POST /api/invoices` requer um UUID no cabeçalho `Idempotency-Key`. As alterações exigem o `updatedAt` entre aspas no cabeçalho `If-Match` para evitar sobrescrever uma versão mais recente.
 
-Em **Equipe**, o proprietário usa **Convidar funcionário ou setor** para informar nome, e-mail, setor opcional e nível de acesso (Administrador, Operador, Contador ou Visualizador). Copie o link gerado e compartilhe com a pessoa responsável: não há envio automático de e-mail. O convite vale por sete dias, só pode ser utilizado uma vez e pode ser revogado antes da ativação. Uma conta nova define uma senha de pelo menos 15 caracteres; quem já usa o Fiscal Floow confirma sua senha atual, que é preservada. Para entrar, o funcionário usa o CPF/CNPJ da empresa, o e-mail do convite e sua própria senha. Diferentes funcionários e dispositivos podem trabalhar simultaneamente, respeitando as permissões de cada papel.
+Em **Equipe**, o proprietário usa **Convidar funcionário ou setor** para informar nome, e-mail, setor opcional e nível de acesso (Administrador, Operador, Contador ou Visualizador). Copie o link gerado e compartilhe com a pessoa responsável: não há envio automático de e-mail. O convite vale por sete dias, só pode ser utilizado uma vez e pode ser revogado antes da ativação. Uma conta nova define uma senha com pelo menos uma letra maiúscula, um número e um caractere especial; quem já usa o Fiscal Floow confirma sua senha atual, que é preservada. Para entrar, o funcionário usa o CPF/CNPJ da empresa, o e-mail do convite e sua própria senha. Diferentes funcionários e dispositivos podem trabalhar simultaneamente, respeitando as permissões de cada papel.
 
 Proprietários e administradores consultam os membros e os convites pendentes da empresa. O proprietário pode alterar o papel e o setor ou revogar o acesso de outros membros. Alterar apenas o setor preserva as sessões; mudar o papel ou revogar o vínculo encerra as sessões do membro somente nessa empresa. O comando administrativo de provisionamento continua disponível para manutenção.
 

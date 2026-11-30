@@ -21,3 +21,14 @@ test("login normalizes identity and rejects client-supplied organization IDs and
   assert.equal(loginSchema.safeParse({ ...input, role: "OWNER" }).success, false);
   assert.equal(newPasswordSchema.safeParse("short").success, false);
 });
+
+test("new passwords require uppercase, number and special character without a length minimum", () => {
+  for (const value of ["A1!", "Á2@", "SENHA7#", "Ab1!" + "a".repeat(124)]) {
+    assert.equal(newPasswordSchema.safeParse(value).success, true);
+  }
+  for (const value of ["", "abc123!", "Abcdef!", "Abc123", "Abc123 ", "Abc123Á", "A1!" + "a".repeat(126)]) {
+    assert.equal(newPasswordSchema.safeParse(value).success, false);
+  }
+  // Existing credentials remain valid for login regardless of new-password requirements.
+  assert.equal(loginSchema.safeParse({ email: "legacy@example.test", organizationCnpj: "12345678000100", password: "123456" }).success, true);
+});

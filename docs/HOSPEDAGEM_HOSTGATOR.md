@@ -90,7 +90,7 @@ A sonda deve retornar `{"status":"ready"}`. Abra o endereço em outro computador
 
 ## 6. Crie o acesso de proprietário e teste um convite
 
-Na raiz do projeto, com acesso administrativo e usando a configuração de banco dessa instalação, substitua as informações de exemplo pelos dados da sua conta. O primeiro comando pede a senha no terminal. O Fiscal Floow exige de 15 a 128 caracteres.
+Na raiz do projeto, com acesso administrativo e usando a configuração de banco dessa instalação, substitua as informações de exemplo pelos dados da sua conta. O primeiro comando pede a senha no terminal. Use pelo menos uma letra maiúscula, um número e um caractere especial, sem mínimo fixo de tamanho. O limite técnico é de 128 caracteres.
 
 ```sh
 npm run auth:provision -- --cnpj 00000000000100 --company "Minha empresa" --email proprietario@example.test --name "Responsável" --role OWNER

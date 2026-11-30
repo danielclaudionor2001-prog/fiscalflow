@@ -28,10 +28,10 @@ async function readPassword() {
   const lines = input[Symbol.asyncIterator]();
 
   try {
-    if (terminal) stdout.write("Senha inicial (mínimo de 15 caracteres): ");
+    if (terminal) stdout.write("Senha inicial (maiúscula, número e caractere especial): ");
     const first = await lines.next();
     const password = newPasswordSchema.safeParse(first.value);
-    if (!password.success) throw new ProvisionError("Forneça uma senha de 15 a 128 caracteres.");
+    if (!password.success) throw new ProvisionError("Inclua pelo menos uma letra maiúscula, um número e um caractere especial. O limite é de 128 caracteres.");
     if (terminal) {
       stdout.write("\nConfirme a senha: ");
       const confirmation = await lines.next();
