@@ -16,6 +16,12 @@ O login verifica a identidade e o vínculo correspondente ao documento solicitad
 
 ## Autenticação e sessões
 
+### Lote mensal de produção
+
+`GET /schedules/monthly-production-batch` oferece uma revisão sem escrita dos contratos `MENSALIDADE` do tenant e do mês corrente em Brasília. Reutiliza a validação fiscal manual e exige liberação por empresa e A1 válido. O hash da revisão vincula ator, período, versão do certificado, fontes e dados fiscais. `POST` exige esse hash e consentimento literal, reconfirma o proprietário sob bloqueio da organização e cria atomicamente uma fatura e uma `AutomaticInvoiceRun.oneTime` por contrato/período. Alterações entre revisão e autorização invalidam o lote; execuções existentes e possíveis duplicidades manuais não entram novamente. O limite explícito é de 200 contratos por revisão.
+
+Essas execuções usam a mesma reserva de numeração, assinatura no cofre, guardas de fonte e ledger de transmissão da automação mensal. Não exigem nem alteram a programação futura. Fontes ou permissões alteradas antes da assinatura/transmissão bloqueiam o envio; o bloqueio local temporário do cofre volta à fila. Depois de uma transmissão incerta, somente consultas reconciliam o resultado, sem repetir o POST. Produtos NF-e, boletos e cobranças não participam do lote.
+
 A apresentação pública é renderizada pelo `AuthGate` para visitantes sem sessão na raiz e nas âncoras da apresentação. O fragmento `#entrar` abre o login existente; convites têm precedência e orçamentos públicos seguem fora do gate. A consulta de sessão continua em execução, levando usuários autenticados ao painel. Animações ficam isoladas no CSS da apresentação, respeitam movimento reduzido e mantêm conteúdo acessível sem `IntersectionObserver`.
 
 A identidade usa senha derivada com scrypt e salt aleatório. A sessão usa um identificador aleatório de 256 bits e armazena no PostgreSQL apenas o hash SHA-256 do identificador. A aplicação entrega o identificador em um cookie `HttpOnly` e `SameSite=Strict`, com `Secure` e prefixo `__Host-` em produção. A sessão expira após 30 minutos de inatividade ou oito horas no total. Um novo login revoga a sessão apresentada, e logout revoga no banco.

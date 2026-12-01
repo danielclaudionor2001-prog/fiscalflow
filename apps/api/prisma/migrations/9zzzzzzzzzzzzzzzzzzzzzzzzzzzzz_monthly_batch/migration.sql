@@ -1,0 +1,1 @@
+ALTER TABLE "AutomaticInvoiceRun" ADD COLUMN "oneTime" BOOLEAN NOT NULL DEFAULT false;

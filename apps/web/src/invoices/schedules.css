@@ -73,3 +73,18 @@
   .schedule-card-footer { flex-direction: column; gap: 14px; } .schedule-card-footer .record-actions { width: 100%; } .schedule-card-footer button { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .schedule-card { transition: none; } }
+.schedules-hero-copy > button { margin: 12px 0 0; display: flex; }
+.monthly-batch { min-width: 0; }
+.monthly-batch .schedules-eyebrow { color: #385d9b; }
+.monthly-batch-scroll { max-height: 520px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; margin: 20px 0; }
+.monthly-batch table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: .85rem; }
+.monthly-batch th { position: sticky; top: 0; z-index: 1; background: #eef3fc; text-align: left; }
+.monthly-batch :is(th, td) { padding: 13px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.monthly-batch td:nth-child(2) { white-space: nowrap; }
+.monthly-batch td small { display: block; color: var(--muted); }
+.monthly-batch td details { min-width: 180px; }
+.monthly-batch td details p { white-space: pre-wrap; }
+.monthly-batch-consent { display: grid; gap: 18px; padding: 20px; margin: 18px 0; border: 1px solid #b5c9ec; background: #f5f8ff; border-radius: 12px; }
+.monthly-batch-consent label { display: flex; align-items: flex-start; gap: 12px; line-height: 1.6; }
+.monthly-batch-consent input { width: 20px; height: 20px; flex: none; margin-top: 3px; }
+.monthly-batch-consent button { justify-self: start; white-space: normal; }

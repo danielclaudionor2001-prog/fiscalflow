@@ -12,6 +12,8 @@ A área **Fiscal → NF-e de produtos · testes** prepara NF-e 55 de Santa Catar
 
 ## Guia do cliente
 
+Em **Recorrências → Emitir mensalidades deste mês**, o proprietário confere um lote de NFS-e reais da competência atual, com descrições e dados fiscais reutilizáveis. Somente mensalidades prontas são enfileiradas após a autorização expressa; modernizações e pendências ficam de fora. A conferência avisa sobre possíveis notas manuais duplicadas e não recria execuções já registradas. A autorização do lote vale só para o mês exibido e preserva as configurações futuras de cada contrato. O painel distingue fila, confirmação pendente, autorização e rejeição da SEFIN.
+
 O [Guia do Cliente do Fiscal Floow (PDF)](docs/Guia-do-Cliente-Fiscal-Floow.pdf) explica o primeiro acesso e as rotinas do painel com capturas da empresa de demonstração.
 
 ## Página de apresentação

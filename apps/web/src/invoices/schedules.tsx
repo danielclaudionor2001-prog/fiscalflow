@@ -4,6 +4,7 @@ import { errorMessage, jsonMutation, RegistrationError, useRegistrationRequest, 
 import { CatalogPicker, type CatalogOption } from "./catalog-picker";
 import { invoiceKindLabels, monthlyKinds, type MonthlyKind } from "./kinds";
 import { AutomaticSchedulePanel, automaticMessages } from "./automatic-schedules";
+import { MonthlyBatchPanel } from "./monthly-batch";
 import { Icon } from "../ui";
 import { MonthlyDescriptionOption } from "./monthly-description";
 import "./schedules.css";
@@ -137,6 +138,7 @@ export function InvoiceSchedulesPage({ organizationId, endSession, role }: PageA
   const [listing, setListing] = useState<Listing>();
   const [editing, setEditing] = useState<Schedule>();
   const [automatic, setAutomatic] = useState<string>();
+  const [batch, setBatch] = useState(false);
   const [page, setPage] = useState(1);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
@@ -148,7 +150,7 @@ export function InvoiceSchedulesPage({ organizationId, endSession, role }: PageA
   const [sort, setSort] = useState("name_asc");
   const [summary, setSummary] = useState<Summary>();
   const editorRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (editing || automatic) editorRef.current?.scrollIntoView({ block: "start" }); }, [editing, automatic]);
+  useEffect(() => { if (editing || automatic || batch) editorRef.current?.scrollIntoView({ block: "start" }); }, [editing, automatic, batch]);
   useEffect(() => {
     const timer = window.setTimeout(() => { setPage(1); setQuery(search.trim()); }, 250);
     return () => window.clearTimeout(timer);
@@ -174,6 +176,7 @@ export function InvoiceSchedulesPage({ organizationId, endSession, role }: PageA
           <h2>Seu mês organizado.<br />Cada cliente no controle.</h2>
           <p>Reúna contratos, confira os valores e acompanhe suas programações em um só lugar.</p>
           <a className="button" href="#notas-fiscais?nova=mensal"><Icon name="plus" /> Nova programação mensal</a>
+          {role === "OWNER" && <button type="button" className="button-secondary" onClick={() => { setEditing(undefined); setAutomatic(undefined); setBatch(true); }}>Emitir mensalidades deste mês</button>}
         </div>
         <div className="schedules-hero-calendar" aria-hidden="true">
           <span>Planejamento recorrente</span><strong>01</strong><span>Um novo mês, tudo organizado</span>
@@ -187,7 +190,8 @@ export function InvoiceSchedulesPage({ organizationId, endSession, role }: PageA
         <div className="schedules-stat schedules-stat-value"><span className="schedules-stat-icon"><Icon name="report" /></span><div><span>Valor das programações</span><strong>{summary ? currency.format(Number(summary.amount)) : "—"}</strong><small>Inclui pausadas; não é valor emitido</small></div></div>
       </section>
       {notice && <p className="registry-notice" role="status">{notice}</p>}
-      {(automatic || editing) && <div ref={editorRef} className="schedules-editor">
+      {(automatic || editing || batch) && <div ref={editorRef} className="schedules-editor">
+      {batch && <MonthlyBatchPanel request={request} close={() => setBatch(false)} saved={() => setVersion((value) => value + 1)} />}
       {automatic && <AutomaticSchedulePanel key={automatic} id={automatic} request={request} close={() => setAutomatic(undefined)} saved={() => {
         setAutomatic(undefined); setVersion((current) => current + 1); setNotice("Configuração de emissão automática salva. Nenhuma nota foi enviada agora.");
       }} />}
@@ -234,8 +238,8 @@ export function InvoiceSchedulesPage({ organizationId, endSession, role }: PageA
                 {item.previousMonthDescription && <p className="record-hint">Mês anterior por extenso, atualizado automaticamente. Prévia para emissão em {item.descriptionPreviewPeriod?.split("-").reverse().join("/")}:</p>}
                 <p>{item.descriptionPreview ?? item.serviceDescription}</p><p>Última execução: {item.lastRunAt ? timestampLabel(item.lastRunAt) : "Nenhuma execução"}</p>
                 {item.automaticRuns[0] && <p>{({ QUEUED: "Na fila", PROCESSING: "Em processamento", PENDING: "Aguardando confirmação da SEFIN", AUTHORIZED: "Nota autorizada", REJECTED: "Rejeitada · programação pausada", BLOCKED: "Bloqueada · programação pausada" } as Record<string, string>)[item.automaticRuns[0].status] ?? "Confira o resultado"}{item.automaticRuns[0].errorCode && " · " + (automaticMessages[item.automaticRuns[0].errorCode] ?? item.automaticRuns[0].errorCode)}</p>}
-              </details><div className="record-actions"><button className="button-secondary" disabled={Boolean(editing || automatic)} onClick={() => { setEditing(item); setNotice(""); window.scrollTo(0, 0); }}>Configurar</button>
-                {role === "OWNER" && <button className="button-secondary" disabled={Boolean(editing || automatic)} onClick={() => { setAutomatic(item.id); setNotice(""); window.scrollTo(0, 0); }}><Icon name="shield" />Emissão automática</button>}
+              </details><div className="record-actions"><button className="button-secondary" disabled={Boolean(editing || automatic || batch)} onClick={() => { setEditing(item); setNotice(""); window.scrollTo(0, 0); }}>Configurar</button>
+                {role === "OWNER" && <button className="button-secondary" disabled={Boolean(editing || automatic || batch)} onClick={() => { setAutomatic(item.id); setNotice(""); window.scrollTo(0, 0); }}><Icon name="shield" />Emissão automática</button>}
               </div></div>
             </li>
           ))}</ul>
