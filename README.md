@@ -4,6 +4,8 @@ SaaS multiempresa para gestão e emissão de NFS-e Nacional. O painel exige aute
 
 ## NF-e de produtos em homologação
 
+Todas as empresas encontram **Nota de serviço (NFS-e)** e **Nota de produto (NF-e / DANFE)** em **Notas fiscais**. A seleção respeita os papéis existentes: criação de rascunhos de serviço por OWNER/ADMIN/OPERATOR, consulta pelos demais; preparação/assinatura de NF-e somente por OWNER. A presença das opções não concede permissão nem habilita uma UF ou ambiente fiscal. O atalho do painel abre essa seleção, e o endereço anterior `#nfe-produtos` continua funcionando.
+
 A área **Fiscal → NF-e de produtos · testes** prepara NF-e 55 de Santa Catarina, assina no cofre A1, confere o resultado da SEFAZ e gera XML e DANFE em PDF. O formulário inicial é para vendas internas simples de Simples/MEI em 2026; outras operações usam importação de XML revisado. O envio vem desligado (`NFE_HOMOLOGATION_ENABLED=false`) e o módulo não emite em produção. A homologação externa com a empresa emitente ainda está pendente. Consulte o [escopo e passo a passo](docs/NFE-SC-HOMOLOGATION.md).
 
 ## Guia do cliente

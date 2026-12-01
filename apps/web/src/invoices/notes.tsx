@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { errorMessage, jsonMutation, RegistrationError, useRegistrationRequest, type PageAccess } from "../registrations/api";
 import { CatalogPicker, type CatalogOption } from "./catalog-picker";
 import { InvoiceHistoryPage } from "./customer-history";
@@ -7,6 +7,24 @@ import { invoiceKindLabels, monthlyKinds, type MonthlyKind } from "./kinds";
 import { Icon } from "../ui";
 import { AutomaticSchedulePanel } from "./automatic-schedules";
 import { MonthlyDescriptionOption } from "./monthly-description";
+import "./note-types.css";
+
+const NfeProductsPage = lazy(() => import("./nfe-products").then((module) => ({ default: module.NfeProductsPage })));
+
+function NoteTypes({ product }: { product: boolean }) {
+  return <section className="registry-card note-types" aria-labelledby="note-types-title">
+    <div className="note-types-heading"><span className="note-launch-eyebrow">SERVIÇOS E PRODUTOS</span><h2 id="note-types-title">Qual tipo de nota fiscal você precisa?</h2><p>Escolha o documento para consultar o histórico, preparar os dados e conferir as opções disponíveis para sua empresa.</p></div>
+    <nav className="note-types-grid" aria-label="Tipo de nota fiscal">
+      <a className="note-type-card" href="#notas-fiscais?tipo=servico" aria-current={!product ? "page" : undefined}>
+        <span className="note-type-icon"><Icon name="services" /></span><span className="note-type-copy"><strong>Nota de serviço</strong><span>NFS-e · Serviços prestados, notas avulsas e mensalidades.</span><small>Consultar e preparar NFS-e</small></span><Icon name="arrow" />
+      </a>
+      <a className="note-type-card" href="#notas-fiscais?tipo=produto" aria-current={product ? "page" : undefined}>
+        <span className="note-type-icon"><Icon name="document" /></span><span className="note-type-copy"><strong>Nota de produto <span className="note-type-tag">Homologação</span></strong><span>NF-e modelo 55 · Mercadorias, XML e DANFE em PDF.</span><small>Testes para empresas de Santa Catarina · Produção indisponível</small></span><Icon name="arrow" />
+      </a>
+    </nav>
+    <p className="note-type-permissions"><Icon name="shield" />As ações seguem seu perfil de acesso. A emissão depende da configuração fiscal e da habilitação da empresa.</p>
+  </section>;
+}
 
 function MonthlySetup({ access, initialCustomerId }: { access: PageAccess; initialCustomerId?: string }) {
   const request = useRegistrationRequest(access.organizationId, access.endSession);
@@ -91,18 +109,23 @@ export function NotesPage({ access, query }: { access: PageAccess; query: URLSea
   const canDraft = canManage || access.role === "OPERATOR";
   const customer = query.get("cliente") ?? undefined;
   const mode = customer ? "mensal" : query.get("nova");
+  const product = query.get("tipo") === "produto";
+  if (product) return <div className="registry"><NoteTypes product />
+    <Suspense fallback={<p role="status">Carregando notas de produto…</p>}><NfeProductsPage {...access} /></Suspense>
+  </div>;
   if (mode === "avulsa" && canDraft) {
-    return <div className="registry"><NewInvoice {...access} invoiceId={query.get("nota") ?? undefined}
+    return <div className="registry"><NoteTypes product={false} /><NewInvoice {...access} invoiceId={query.get("nota") ?? undefined}
       competence={query.get("competencia") ?? undefined} /></div>;
   }
   return (
     <div className="registry">
+      <NoteTypes product={false} />
       <div className="note-launch">
         <section className="note-launch-main">
           <span className="note-launch-eyebrow"><Icon name="document" />NFS-e Nacional</span>
           <h2>Sua emissão, do começo ao PDF.</h2>
           <p>Selecione o cliente, informe o serviço e confira os dados antes de autorizar a emissão.</p>
-          {canDraft && <a className="button" href="#notas-fiscais?nova=avulsa"><Icon name="plus" />Nova nota avulsa<Icon name="arrow" /></a>}
+          {canDraft && <a className="button" href="#notas-fiscais?tipo=servico&nova=avulsa"><Icon name="plus" />Nova nota de serviço<Icon name="arrow" /></a>}
         </section>
         <section className="note-launch-monthly">
           <span className="collection-icon"><Icon name={canManage ? "repeat" : "download"} /></span>

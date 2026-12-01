@@ -14,7 +14,7 @@ type Item = { uiId: string; code: string; description: string; quantity: string;
 const newItem = (): Item => ({ uiId: crypto.randomUUID(), code: "", description: "", quantity: "1", unitPrice: "", unit: "UN", ncm: "", cfop: "", origin: "", csosn: "", pisCst: "", cofinsCst: "" });
 const labels: Record<string, string> = { DRAFT: "Rascunho de teste", SIGNED: "Assinada · revisar", PENDING: "Consulta necessária", INDETERMINATE: "Resultado não confirmado", AUTHORIZED: "Autorizada em homologação", REJECTED: "Rejeitada em homologação" };
 const errors: Record<string, string> = {
-  "nfe-sc-only": "Cadastre a UF SC e o município correto na Organização para preparar este teste.",
+  "nfe-sc-only": "A preparação de NF-e de produtos está em homologação somente para emitentes de Santa Catarina. O cadastro deve corresponder à UF e ao município reais da empresa.",
   "nfe-advanced-xml-required": "O formulário simplificado atende Simples/MEI em 2026. Para outro regime ou período, importe o XML de homologação com a tributação revisada.",
   "nfe-address-required": "Complete o endereço, município IBGE e CEP da empresa e do cliente nos cadastros.",
   "nfe-registration-required": "Confira o CNPJ, a inscrição estadual do emitente e o documento do destinatário.",
@@ -118,7 +118,8 @@ export function NfeProductsPage({ organizationId, role, endSession }: PageAccess
   return <div className="registry nfe-products">
     <section className="nfe-test-banner"><span className="nfe-test-icon"><Icon name="shield" /></span><div><strong>NF-e modelo 55 · Homologação de Santa Catarina</strong><p>Prepare, revise e teste notas de produtos. Todos os documentos desta área são de testes, sem valor fiscal. A emissão em produção está bloqueada.</p></div></section>
     {error && <p role="alert" className="registry-error">{error}</p>}
-    {config && !config.companySupported && <p className="registry-notice">Esta etapa atende empresas de Santa Catarina. Confira a UF e o código IBGE em <a href="#organizacao">Organização</a>. Nenhum cadastro será alterado automaticamente.</p>}
+    {config && !config.companySupported && <p className="registry-notice">A opção de notas de produto está disponível para consulta em todas as empresas. A preparação de NF-e ainda está em homologação apenas para emitentes de Santa Catarina; a emissão em outras UFs não está liberada. Mantenha a UF e o município reais em <a href="#organizacao">Organização</a>.</p>}
+    {!canManage && <p className="registry-notice">Seu perfil permite consultar e baixar os documentos de produto desta empresa. A preparação, a assinatura e o envio de testes de NF-e são reservados ao proprietário da empresa.</p>}
     {config && !config.transmissionEnabled && <p className="registry-notice">O envio à SEFAZ de homologação está desligado. Você pode preparar a revisão e o DANFE de prévia; nenhum documento será transmitido.</p>}
     <section className="registry-card nfe-workspace">
       <div className="nfe-section-heading"><div><span className="certificate-eyebrow">MERCADORIAS E PRODUTOS</span><h2>Laboratório de NF-e</h2><p>XML, assinatura A1 e DANFE no mesmo fluxo de conferência.</p></div>

@@ -3,7 +3,7 @@ import { AccountsPage, ManagementPage } from "./commercial/finance";
 import { OrdersPage } from "./commercial/orders";
 import { PublicQuotePage } from "./commercial/quote-express";
 import "./commercial/style.css";
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthGate, type SignedIn } from "./auth";
 import { SpreadsheetsPage } from "./spreadsheets/page";
@@ -28,7 +28,6 @@ import "./registrations/style.css";
 import "./workspace.css";
 import "./collections.css";
 
-const NfeProductsPage = lazy(() => import("./invoices/nfe-products").then((module) => ({ default: module.NfeProductsPage })));
 const pages = {
   planilhas: { label: "Planilhas", icon: "report", description: "Importe dados do Excel ou CSV e monte gráficos para analisar a sua planilha." },
   gestao: { label: "Painel gerencial", icon: "report", description: "Compare vendas, custos e movimentações do caixa." },
@@ -42,7 +41,7 @@ const pages = {
   organizacao: { label: "Organização", icon: "building", description: "Consulte e atualize os dados da empresa." },
   clientes: { label: "Clientes", icon: "clients", description: "Gerencie seus clientes e consulte as notas de cada um." },
   servicos: { label: "Serviços", icon: "services", description: "Organize os serviços, valores padrão e códigos fiscais." },
-  "notas-fiscais": { label: "Notas fiscais", icon: "document", description: "Consulte as notas emitidas e baixe o PDF." },
+  "notas-fiscais": { label: "Notas fiscais", icon: "document", description: "Escolha nota de serviço ou de produto, consulte seus documentos e baixe o PDF." },
   "nfe-produtos": { label: "NF-e de produtos · testes", icon: "document", description: "Prepare NF-e modelo 55 e DANFE em homologação de Santa Catarina." },
   rascunhos: { label: "Rascunhos", icon: "drafts", description: "Revise as informações das notas e prepare suas DPS." },
   recorrencias: { label: "Recorrências", icon: "repeat", description: "Configure notas mensais e acompanhe as emissões autorizadas por cliente." },
@@ -77,11 +76,11 @@ function Overview({ canDraft, canManage, organizationId, endSession }: {
       <div className="overview-intro">
         <section className="overview-hero" aria-labelledby="overview-hero-title">
           <div className="hero-copy">
-            <span className="hero-label">GESTÃO DE NFS-e</span>
+            <span className="hero-label">SERVIÇOS E PRODUTOS</span>
             <h2 id="overview-hero-title">Organize sua rotina fiscal</h2>
-            <p>Prepare suas notas avulsas e mensais e acompanhe os documentos por cliente.</p>
+            <p>Escolha notas de serviço ou de produto e acompanhe os documentos disponíveis para sua empresa.</p>
             <div className="hero-actions">
-              {canDraft && <a className="button hero-primary" href="#notas-fiscais?nova=avulsa"><Icon name="plus" />Nova nota avulsa</a>}
+              <a className="button hero-primary" href="#notas-fiscais"><Icon name={canDraft ? "plus" : "document"} />{canDraft ? "Nova nota fiscal" : "Consultar notas fiscais"}</a>
               <a className="button hero-secondary" href="#rascunhos">Ver rascunhos<Icon name="arrow" /></a>
             </div>
           </div>
@@ -217,7 +216,7 @@ function Dashboard({ account, role, platformOwner, organizationId, endSession, r
             ? <AccountsPage key={organizationId} id={query.get("id")} role={role} organizationId={organizationId} endSession={endSession} />
             : <p className="registry-error" role="alert">Seu perfil não tem acesso às contas.</p>)}
           {page === "notas-fiscais" && <NotesPage key={organizationId} access={{ role, organizationId, endSession }} query={query} />}
-          {page === "nfe-produtos" && <Suspense fallback={<p role="status">Carregando NF-e de produtos…</p>}><NfeProductsPage key={organizationId} role={role} organizationId={organizationId} endSession={endSession} /></Suspense>}
+          {page === "nfe-produtos" && <NotesPage key={organizationId} access={{ role, organizationId, endSession }} query={new URLSearchParams({ tipo: "produto" })} />}
           {page === "rascunhos" && <InvoiceDraftsPage key={organizationId} role={role} organizationId={organizationId} endSession={endSession} />}
           {page === "recorrencias" && (canViewTeam
             ? <InvoiceSchedulesPage key={organizationId} role={role} organizationId={organizationId} endSession={endSession} />
