@@ -28,6 +28,7 @@ const contextSelect = {
 type Context = Prisma.InvoiceScheduleGetPayload<{ select: typeof contextSelect }>;
 const periodAt = (now: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(now).slice(0, 7);
 const futurePeriod = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+const currentBatchKind = z.enum(["MENSALIDADE", "MODERNIZACAO"]);
 function nextMonthPeriod(now = new Date()) {
   const [year, month] = periodAt(now).split("-").map(Number);
   return new Date(Date.UTC(year, month, 1, 11)).toISOString().slice(0, 7);
@@ -64,9 +65,9 @@ async function automaticBatchPreview(db: Prisma.TransactionClient, organizationI
     blocked: items.filter(item => item.status === "CHECK_REQUIRED").length, enabled: items.filter(item => item.status === "ENABLED").length };
 }
 
-async function monthlyBatchPreview(db: Prisma.TransactionClient, organizationId: string, userId: string, available: boolean) {
+async function monthlyBatchPreview(db: Prisma.TransactionClient, organizationId: string, userId: string, available: boolean, kind: z.infer<typeof currentBatchKind>) {
   const period = periodAt(new Date());
-  const plans = await db.invoiceSchedule.findMany({ where: { organizationId, kind: "MENSALIDADE" }, select: { id: true }, orderBy: { id: "asc" }, take: 201 });
+  const plans = await db.invoiceSchedule.findMany({ where: { organizationId, kind }, select: { id: true }, orderBy: { id: "asc" }, take: 201 });
   if (plans.length > 200) throw new RequestError(409, "monthly-batch-limit");
   const cert = await db.fiscalCertificate.findUnique({ where: { organizationId }, select: { version: true, validFrom: true, validUntil: true } });
   let commonReason: string | undefined;
@@ -100,8 +101,8 @@ async function monthlyBatchPreview(db: Prisma.TransactionClient, organizationId:
   const ready = items.filter((item) => item.status === "READY");
   items.sort((a, b) => (a.contractName || a.customerName).localeCompare(b.contractName || b.customerName, "pt-BR") || a.id.localeCompare(b.id));
   const total = ready.reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0)).toFixed(2);
-  const reviewHash = createHash("sha256").update(JSON.stringify({ organizationId, userId, period, certificate: cert?.version, items })).digest("hex");
-  return { period, competence: period + "-01", total, count: ready.length, reviewHash, items,
+  const reviewHash = createHash("sha256").update(JSON.stringify({ organizationId, userId, period, kind, certificate: cert?.version, items })).digest("hex");
+  return { period, kind, competence: period + "-01", total, count: ready.length, reviewHash, items,
     blocked: items.filter((item) => item.status === "CHECK_REQUIRED").length, futureAutomationChanged: false };
 }
 
@@ -186,24 +187,25 @@ export function createAutomaticSchedulesRouter(prisma: PrismaClient, cookieName:
     }, { timeout: 30000 });
     res.json(saved);
   }));
-  router.get("/monthly-production-batch", owner, limit, asyncRoute(async (_req, res) => {
+  router.get("/monthly-production-batch", owner, limit, asyncRoute(async (req, res) => {
+    const { kind } = parseInput(z.strictObject({ kind: currentBatchKind.default("MENSALIDADE") }), req.query);
     const { organizationId, actorUserId } = tenantActor(res);
-    res.json(await prisma.$transaction(tx => monthlyBatchPreview(tx, organizationId, actorUserId, Boolean(vault && config)), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 }));
+    res.json(await prisma.$transaction(tx => monthlyBatchPreview(tx, organizationId, actorUserId, Boolean(vault && config), kind), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 }));
   }));
   router.post("/monthly-production-batch", owner, limit, express.json({ limit: "1kb" }), asyncRoute(async (req, res) => {
-    const input = parseInput(z.strictObject({ period: z.string().regex(/^\d{4}-\d{2}$/), reviewHash: z.string().regex(/^[a-f0-9]{64}$/), confirmMonthlyProduction: z.literal(true) }), req.body);
+    const input = parseInput(z.strictObject({ period: z.string().regex(/^\d{4}-\d{2}$/), kind: currentBatchKind.default("MENSALIDADE"), reviewHash: z.string().regex(/^[a-f0-9]{64}$/), confirmMonthlyProduction: z.literal(true) }), req.body);
     const actor = tenantActor(res), { organizationId, actorUserId } = actor;
     const result = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`;
       await requireActiveOrganization(tx, organizationId); await requireOwner(tx, organizationId, actorUserId);
-      const preview = await monthlyBatchPreview(tx, organizationId, actorUserId, Boolean(vault && config));
+      const preview = await monthlyBatchPreview(tx, organizationId, actorUserId, Boolean(vault && config), input.kind);
       if (preview.period !== input.period || preview.reviewHash !== input.reviewHash) throw new RequestError(409, "monthly-batch-changed");
       const ready = preview.items.filter((item) => item.status === "READY");
       if (!ready.length) throw new RequestError(409, "monthly-batch-empty");
       for (const item of ready) {
         const current = await tx.invoiceSchedule.findUniqueOrThrow({ where: { organizationId, id: item.id }, select: contextSelect });
         await lockDraftReferences(tx, organizationId, current);
-        const invoice = await tx.invoice.create({ data: { organizationId, customerId: current.customerId, serviceId: current.serviceId, kind: "MENSALIDADE",
+        const invoice = await tx.invoice.create({ data: { organizationId, customerId: current.customerId, serviceId: current.serviceId, kind: input.kind,
           serviceDescription: item.serviceDescription, amount: current.amount, idempotencyKey: "monthly:" + item.id + ":" + preview.period } });
         await tx.automaticInvoiceRun.create({ data: { organizationId, scheduleId: item.id, invoiceId: invoice.id, period: preview.period,
           authorizedBy: actorUserId, consentHash: item.sourceHash!, oneTime: true } });

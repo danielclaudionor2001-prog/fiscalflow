@@ -2685,6 +2685,45 @@ test("commercial conversion settles stock, installments and payments inside the 
   assert.equal(await prisma.cashEntry.count({ where: { organizationId: a.id, orderId: sale.id, cancelledAt: { not: null } } }), 3);
 });
 
+test("modernization batches keep their category, fixed description and reviewed MEI fiscal defaults without activating future months", async t => {
+  const authority = testAuthority(false, 60), vault = createCertificateVault(randomBytes(32).toString("base64url"), authority.root);
+  let posted = 0, config!: ProductionIssuanceConfig;
+  const f = await setup(t, vault, undefined, undefined, undefined, () => config = { cnpjs: new Set(), transport: async (_binding, _sealed, identity, use) => use({ identity,
+    async request(method) { if (method === "POST") { posted++; throw Error("Synthetic timeout"); } return { status: 404, body: { tipoAmbiente: 0, dataHoraProcessamento: new Date().toISOString(), erro: { codigo: "E2404" } } }; },
+  }) });
+  const { a, b, prisma, request, login, shared, ownerB, operator } = f;
+  const owner = await login(shared.email, a.cnpj), other = await login(ownerB.email, b.cnpj), writer = await login(operator.email, a.cnpj);
+  await prisma.organization.update({ where: { id: a.id }, data: { taxRegime: "MEI", cityIbgeCode: "3550308", productionIssuanceEnabled: true } });
+  const cert = authority.issue(a.cnpj);
+  assert.equal((await request("/certificates", "PUT", owner, { pfx: cert.pfx.toString("base64"), password: cert.password }, { "If-Match": '"missing"' })).status, 201);
+  const description = "PRESTAÇÃO DE SERVIÇO E MODERNIZAÇÃO TECNOLÓGICA DOS ELEVADORES";
+  const customer = await prisma.customer.create({ data: { organizationId: a.id, name: "Cliente MEI", federalTaxId: "52998224725" } });
+  const service = await prisma.service.create({ data: { organizationId: a.id, name: "Modernização", description, defaultAmount: "10", nationalServiceCode: "140101" } });
+  const source = await prisma.invoice.create({ data: { organizationId: a.id, customerId: customer.id, serviceId: service.id, serviceDescription: description, amount: "10", idempotencyKey: randomUUID() } });
+  const period = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date()).slice(0, 7);
+  assert.equal((await request("/invoices/" + source.id + "/production-dps", "POST", owner, { serie: "49002", nDPS: "1", dCompet: period + "-01", opSimpNac: "2", regEspTrib: "0", cLocPrestacao: "3550308", cTribNac: "140101", tpRetISSQN: "1", totTrib: { indTotTrib: "0" }, rememberServiceFiscalData: true }, { "If-Match": '"' + source.updatedAt.toISOString() + '"' })).status, 201);
+  async function plan(kind: string) { const response = await request("/schedules/monthly", "POST", owner, { customerId: customer.id, serviceId: service.id, kind, amount: "10.00", serviceDescription: description }); assert.equal(response.status, 201); const item = await response.json(); await prisma.invoiceSchedule.update({ where: { id: item.id }, data: { nextRunAt: null } }); return item; }
+  const modern = await plan("MODERNIZACAO"), monthly = await plan("MENSALIDADE"), path = "/schedules/monthly-production-batch";
+  const get = async (kind: string, cookie = owner) => { const response = await request(path + "?kind=" + kind, "GET", cookie); assert.equal(response.status, 200); return response.json(); };
+  const preview = await get("MODERNIZACAO"), monthlyPreview = await get("MENSALIDADE");
+  assert.equal(preview.count, 1); assert.equal(preview.items[0].id, modern.id); assert.equal(preview.items[0].serviceDescription, description);
+  assert.equal(monthlyPreview.count, 1); assert.equal(monthlyPreview.items[0].id, monthly.id);
+  assert.equal((await get("MODERNIZACAO", other)).items.length, 0);
+  assert.equal((await request(path + "?kind=MODERNIZACAO", "GET", writer)).status, 403);
+  assert.equal((await request(path + "?kind=ORCAMENTO", "GET", owner)).status, 400);
+  const consent = { period, reviewHash: preview.reviewHash, kind: "MODERNIZACAO", confirmMonthlyProduction: true };
+  assert.equal((await request(path, "POST", owner, { ...consent, reviewHash: monthlyPreview.reviewHash })).status, 409);
+  const responses = await Promise.all([request(path, "POST", owner, consent), request(path, "POST", owner, consent)]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [202, 409]); assert.equal(posted, 0);
+  await prisma.automaticInvoiceRun.updateMany({ where: { organizationId: a.id }, data: { nextAttemptAt: new Date(0) } });
+  await runAutomaticInvoices(prisma, vault, config);
+  const run = await prisma.automaticInvoiceRun.findFirstOrThrow({ where: { organizationId: a.id }, include: { invoice: true } });
+  assert.equal(run.invoice.kind, "MODERNIZACAO"); assert.equal(run.invoice.serviceDescription, description); assert.equal(run.status, "PENDING"); assert.equal(posted, 1);
+  assert.equal(await prisma.automaticInvoiceRun.count({ where: { organizationId: a.id } }), 1);
+  assert.equal((await prisma.invoiceSchedule.findUniqueOrThrow({ where: { id: modern.id } })).nextRunAt, null);
+  assert.equal((await prisma.invoiceSchedule.findUniqueOrThrow({ where: { id: monthly.id } })).automaticProduction, false);
+});
+
 test("one-time monthly batch reviews only this tenant and period, queues each contract once and preserves future settings", async (t) => {
   async function body(response: Response, status: number) { assert.equal(response.status, status, await response.clone().text()); return response.json(); }
   const authority = testAuthority(false, 60);
