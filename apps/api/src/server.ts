@@ -37,6 +37,7 @@ const config = z.object({
   WEB_ALTERNATE_ORIGIN: webOriginSchema.refine((origin) => origin.startsWith("https://")).optional(),
   SERVE_WEB: z.stringbool().default(false),
   NFSE_HOMOLOGATION_ENABLED: z.stringbool().default(false),
+  NFE_HOMOLOGATION_ENABLED: z.stringbool().default(false),
   NFSE_PRODUCTION_LOOKUP_CNPJ: z.preprocess(
     (value) => value === "" ? undefined : value,
     z.string().regex(/^[0-9A-Z]{12}[0-9]{2}$/).optional(),
@@ -114,6 +115,7 @@ const productionIssuance = vault ? {
 } : undefined;
 const registrationsRouter = createRegistrationsRouter(prisma, webOrigin, secureCookie, vault, celcoin, {
   alternateWebOrigin, homologation, productionLookup, productionIssuance, asaas,
+  nfeHomologation: config.data.NFE_HOMOLOGATION_ENABLED ? vault?.withNfeHomologationTransport : undefined,
 });
 const app = createApp(webOrigins, async () => {
   await prisma.$queryRaw`SELECT 1`;

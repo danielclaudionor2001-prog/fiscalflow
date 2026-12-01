@@ -24,10 +24,12 @@ function view(
   certificate: Prisma.FiscalCertificateGetPayload<{ select: typeof metadata }> | null,
   enabled: boolean,
   productionLookupEnabled: boolean,
+  nfeStatusEnabled = false,
 ) {
   return {
     enabled, certificate: certificate && { ...certificate, expired: certificate.validUntil.getTime() <= Date.now() },
     ...(productionLookupEnabled && { productionLookupEnabled: true }),
+    ...(nfeStatusEnabled && { nfeStatusEnabled: true }),
   };
 }
 
@@ -60,6 +62,11 @@ export function createCertificatesRouter(
   const canLookup = (session: AuthSession) => Boolean(production &&
     session.membership.role === "OWNER" &&
     session.membership.organization.cnpj?.replace(/[./-]/g, "").toUpperCase() === production.cnpj);
+  const nfeLimit = rateLimit({
+    windowMs: 3 * 60_000, limit: 1, standardHeaders: "draft-8", legacyHeaders: false,
+    identifier: "nfe-sc-homologation-status", keyGenerator: (_req, res) => tenantActor(res).organizationId,
+    message: { code: "rate-limited" },
+  });
 
   router.get("/", read, asyncRoute(async (_req, res) => {
     const session = res.locals.auth as AuthSession;
@@ -68,7 +75,41 @@ export function createCertificatesRouter(
     const saved = await prisma.fiscalCertificate.findUnique({
       where: { organizationId, organization: { archivedAt: null } }, select: metadata,
     });
-    res.json(view(saved, Boolean(vault), canLookup(session)));
+    const sc = await prisma.organization.count({ where: { id: organizationId, state: "SC", cityIbgeCode: { startsWith: "42" } } });
+    res.json(view(saved, Boolean(vault), canLookup(session), Boolean(vault && sc && session.membership.role === "OWNER")));
+  }));
+
+  router.post("/nfe-homologation-status", manage, express.json({ limit: "1kb", inflate: false }), (req, res, next) => {
+    try {
+      if (!vault) throw new RequestError(503, "certificate-unavailable");
+      const address = req.socket.remoteAddress ?? "";
+      const loopback = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address);
+      if (!req.secure && !(allowLoopback && loopback)) throw new RequestError(403, "secure-connection-required");
+      parseInput(z.strictObject({}), req.body);
+      res.locals.nfeCertificateVersion = parseInput(version, req.get("If-Match"));
+      next();
+    } catch (error) { next(error); }
+  }, nfeLimit, asyncRoute(async (_req, res) => {
+    if (!vault) throw new RequestError(503, "certificate-unavailable");
+    const actor = tenantActor(res);
+    const { organizationId } = actor;
+    const { certificate, cnpj } = await prisma.$transaction(async (tx) => {
+      await requireOwner(tx, actor);
+      const organization = await tx.organization.findUniqueOrThrow({ where: { id: organizationId },
+        select: { cnpj: true, state: true, cityIbgeCode: true } });
+      if (organization.state !== "SC" || !organization.cityIbgeCode?.startsWith("42")) throw new RequestError(409, "nfe-sc-only");
+      if (!organization.cnpj) throw new RequestError(409, "issuer-cnpj-required");
+      const certificate = await tx.fiscalCertificate.findUnique({ where: { organizationId },
+        select: { version: true, validFrom: true, validUntil: true, fingerprint: true, sealed: true } });
+      if (!certificate || certificate.validFrom.getTime() > Date.now() || certificate.validUntil.getTime() <= Date.now()) {
+        throw new RequestError(409, "valid-certificate-required");
+      }
+      if (certificate.version !== res.locals.nfeCertificateVersion) throw new RequestError(409, "certificate-changed");
+      await recordRegistration(tx, actor, "FISCAL_CERTIFICATE", certificate.version, "NFE_HOMOLOGATION_STATUS");
+      return { certificate, cnpj: organization.cnpj.replace(/[./-]/g, "").toUpperCase() };
+    });
+    res.json(await vault.checkNfeScStatus({ organizationId, version: certificate.version }, certificate.sealed,
+      { cnpj, fingerprint: certificate.fingerprint }));
   }));
 
   router.post("/production-lookup", manage, lookupLimit, express.json({ limit: "1kb", inflate: false }), asyncRoute(async (req, res) => {

@@ -30,6 +30,7 @@ enum RegistrationEntity {
   MEMBERSHIP
   INVOICE_SCHEDULE
   FISCAL_CERTIFICATE
+  NFE_HOMOLOGATION_DOCUMENT
   PREPARED_DPS
   PRODUCTION_DPS
   RECEIVING_ACCOUNT
@@ -55,6 +56,7 @@ enum RegistrationAction {
   PRODUCTION_ISSUANCE_ENABLED
   PRODUCTION_ISSUANCE_DISABLED
   PRODUCTION_NFSE_LOOKUP
+  NFE_HOMOLOGATION_STATUS
   QUOTE_APPROVED
   QUOTE_DECLINED
 }
@@ -176,6 +178,7 @@ model Organization {
   customers               Customer[]
   services                Service[]
   invoices                Invoice[]
+  nfeHomologationDocuments NfeHomologationDocument[]
   invoiceSchedules        InvoiceSchedule[]
   automaticInvoiceRuns    AutomaticInvoiceRun[]
   fiscalCertificate       FiscalCertificate?
@@ -313,6 +316,7 @@ model Customer {
   archivedAt     DateTime?
   organization   Organization @relation(fields: [organizationId], references: [id])
   invoices       Invoice[]
+  nfeHomologationDocuments NfeHomologationDocument[]
   invoiceSchedules InvoiceSchedule[]
   commercialOrders CommercialOrder[]
   dpsFiscalTemplates DpsFiscalTemplate[]
@@ -377,6 +381,39 @@ model Invoice {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, status, createdAt])
   @@index([organizationId, status, authorizedAt])
+}
+
+model NfeHomologationDocument {
+  id                 String @id @default(cuid())
+  organizationId     String
+  customerId         String
+  environment        String @default("HOMOLOGATION")
+  idempotencyKey     String
+  inputHash          String
+  accessKey          String
+  series             Int
+  number             Int
+  status             String @default("DRAFT")
+  unsignedXml        String
+  signedXml          String?
+  processedXml       String?
+  certificateVersion String?
+  certificateFingerprint String?
+  protocol           String?
+  responseCode       String?
+  responseReason     String?
+  attemptedAt        DateTime?
+  authorizedAt       DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  customer           Customer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, map: "NfeHomologationDocument_customer_fkey")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, idempotencyKey])
+  @@unique([organizationId, series, number])
+  @@unique([organizationId, accessKey])
+  @@index([organizationId, createdAt])
 }
 
 model InvoiceSchedule {

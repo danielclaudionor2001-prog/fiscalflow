@@ -3,7 +3,7 @@ import { AccountsPage, ManagementPage } from "./commercial/finance";
 import { OrdersPage } from "./commercial/orders";
 import { PublicQuotePage } from "./commercial/quote-express";
 import "./commercial/style.css";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthGate, type SignedIn } from "./auth";
 import { SpreadsheetsPage } from "./spreadsheets/page";
@@ -28,6 +28,7 @@ import "./registrations/style.css";
 import "./workspace.css";
 import "./collections.css";
 
+const NfeProductsPage = lazy(() => import("./invoices/nfe-products").then((module) => ({ default: module.NfeProductsPage })));
 const pages = {
   planilhas: { label: "Planilhas", icon: "report", description: "Importe dados do Excel ou CSV e monte gráficos para analisar a sua planilha." },
   gestao: { label: "Painel gerencial", icon: "report", description: "Compare vendas, custos e movimentações do caixa." },
@@ -42,6 +43,7 @@ const pages = {
   clientes: { label: "Clientes", icon: "clients", description: "Gerencie seus clientes e consulte as notas de cada um." },
   servicos: { label: "Serviços", icon: "services", description: "Organize os serviços, valores padrão e códigos fiscais." },
   "notas-fiscais": { label: "Notas fiscais", icon: "document", description: "Consulte as notas emitidas e baixe o PDF." },
+  "nfe-produtos": { label: "NF-e de produtos · testes", icon: "document", description: "Prepare NF-e modelo 55 e DANFE em homologação de Santa Catarina." },
   rascunhos: { label: "Rascunhos", icon: "drafts", description: "Revise as informações das notas e prepare suas DPS." },
   recorrencias: { label: "Recorrências", icon: "repeat", description: "Configure notas mensais e acompanhe as emissões autorizadas por cliente." },
   relatorios: { label: "Relatórios", icon: "report", description: "Consulte e exporte os totais de rascunhos por período." },
@@ -58,7 +60,7 @@ type Page = keyof typeof pages;
 const navigationGroups: { title: string; pages: Page[] }[] = [
   { title: "Painel", pages: ["visao-geral", "gestao", "relatorios", "planilhas"] },
   { title: "Comercial", pages: ["orcamentos", "ordens-servico", "vendas"] },
-  { title: "Fiscal", pages: ["notas-fiscais", "rascunhos", "recorrencias"] },
+  { title: "Fiscal", pages: ["notas-fiscais", "nfe-produtos", "rascunhos", "recorrencias"] },
   { title: "Financeiro", pages: ["contas", "boletos", "recebimento"] },
   { title: "Cadastros", pages: ["clientes", "servicos", "produtos", "fornecedores"] },
   { title: "Empresa", pages: ["organizacao", "certificados", "equipe"] },
@@ -215,6 +217,7 @@ function Dashboard({ account, role, platformOwner, organizationId, endSession, r
             ? <AccountsPage key={organizationId} id={query.get("id")} role={role} organizationId={organizationId} endSession={endSession} />
             : <p className="registry-error" role="alert">Seu perfil não tem acesso às contas.</p>)}
           {page === "notas-fiscais" && <NotesPage key={organizationId} access={{ role, organizationId, endSession }} query={query} />}
+          {page === "nfe-produtos" && <Suspense fallback={<p role="status">Carregando NF-e de produtos…</p>}><NfeProductsPage key={organizationId} role={role} organizationId={organizationId} endSession={endSession} /></Suspense>}
           {page === "rascunhos" && <InvoiceDraftsPage key={organizationId} role={role} organizationId={organizationId} endSession={endSession} />}
           {page === "recorrencias" && (canViewTeam
             ? <InvoiceSchedulesPage key={organizationId} role={role} organizationId={organizationId} endSession={endSession} />

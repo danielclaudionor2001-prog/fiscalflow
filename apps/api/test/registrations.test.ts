@@ -11,7 +11,10 @@ import { hashPassword } from "../src/auth/credentials.ts";
 import { createAuthRouter } from "../src/auth/router.ts";
 import { createCelcoinSandbox, type CelcoinSandbox } from "../src/billing/celcoin-sandbox.ts";
 import { loadHomologationSigningKey, loadTrustedA1 } from "../src/fiscal/certificate.ts";
-import { createCertificateVault, type CertificateVault, type HomologationTransportProvider } from "../src/fiscal/certificate-vault.ts";
+import { createCertificateVault, type CertificateVault, type HomologationTransportProvider, type NfeTransportProvider } from "../src/fiscal/certificate-vault.ts";
+import { nfeInput, nfeParty, fixtureNfeProtocol } from "./nfe-fixture.ts";
+import { validateSignedNfe } from "../src/fiscal/nfe-xml.ts";
+import { createNfeDraft } from "../src/fiscal/nfe-draft.ts";
 import type { ProductionLookupConfig } from "../src/fiscal/certificates-router.ts";
 import { validateDps } from "../src/fiscal/documents.ts";
 import type { PublicCnpjLookup } from "../src/invoices/cnpj-lookup.ts";
@@ -33,9 +36,10 @@ async function setup(
   homologation?: HomologationTransportProvider, productionLookup?: (cnpj: string) => ProductionLookupConfig,
   productionIssuance?: (cnpj: string, secondCnpj: string) => ProductionIssuanceConfig,
   publicCnpjLookup?: PublicCnpjLookup,
+  nfeHomologation?: NfeTransportProvider | false,
 ) {
   const prisma = new PrismaClient();
-  const issuer = () => productionIssuance ? String(randomInt(10 ** 11, 10 ** 12)) + "00" : testCnpj();
+  const issuer = () => productionIssuance || nfeHomologation !== undefined ? String(randomInt(10 ** 11, 10 ** 12)) + "00" : testCnpj();
   const testOrganizations = [issuer(), maskCnpj(issuer()), testCnpj()];
   const testCpfs: string[] = [];
   const emails = [randomUUID(), randomUUID(), randomUUID()].map((id) => `${id}@example.test`);
@@ -43,6 +47,7 @@ async function setup(
     origin, async () => {}, createAuthRouter(prisma, origin, false), vault ? ["127.0.0.1"] : [],
     createRegistrationsRouter(prisma, origin, false, vault, celcoin?.(testOrganizations[0]), {
       homologation, publicCnpjLookup, productionLookup: productionLookup?.(testOrganizations[0]),
+      nfeHomologation: nfeHomologation || undefined,
       productionIssuance: productionIssuance?.(testOrganizations[0], testOrganizations[1].replace(/[./-]/g, "")),
     }),
   );
@@ -68,6 +73,7 @@ async function setup(
         prisma.supplier.deleteMany({ where: scope }),
         prisma.automaticInvoiceRun.deleteMany({ where: scope }),
         prisma.preparedDps.deleteMany({ where: scope }),
+        prisma.nfeHomologationDocument.deleteMany({ where: scope }),
         prisma.dpsFiscalTemplate.deleteMany({ where: scope }),
         prisma.serviceDpsFiscalTemplate.deleteMany({ where: scope }),
         prisma.fiscalCertificate.deleteMany({ where: scope }),
@@ -1317,6 +1323,179 @@ test("a platform owner releases a subscriber once and can stop new production su
   assert.equal(await prisma.registrationAuditEvent.count({
     where: { organizationId: b.id, actorUserId: shared.id, action: "PRODUCTION_ISSUANCE_DISABLED" },
   }), 1);
+});
+
+async function setupNfe(t: TestContext, provider: NfeTransportProvider | false) {
+  const authority = testAuthority();
+  const vault = createCertificateVault(randomBytes(32).toString("base64url"), authority.root);
+  const ctx = await setup(t, vault, undefined, undefined, undefined, undefined, undefined, provider);
+  const { a, shared, ownerB, b, operator, prisma, login, request } = ctx;
+  await prisma.organization.update({ where: { id: a.id }, data: { state: "SC", cityIbgeCode: nfeParty.cityIbgeCode, cityName: nfeParty.cityName,
+    stateRegistration: nfeParty.stateRegistration, taxRegime: "SIMPLES_NACIONAL", zipCode: nfeParty.zipCode, street: nfeParty.street,
+    addressNumber: nfeParty.addressNumber, neighborhood: nfeParty.neighborhood } });
+  const customer = await prisma.customer.create({ data: { organizationId: a.id, name: "Destinatário de teste", federalTaxId: "11111111000191",
+    state: "SC", cityIbgeCode: nfeParty.cityIbgeCode, cityName: nfeParty.cityName, stateRegistration: nfeParty.stateRegistration,
+    zipCode: nfeParty.zipCode, street: nfeParty.street, addressNumber: nfeParty.addressNumber, neighborhood: nfeParty.neighborhood } });
+  const owner = await login(shared.email, a.cnpj), other = await login(ownerB.email, b.cnpj), writer = await login(operator.email, a.cnpj);
+  const cert = authority.issue(a.cnpj);
+  assert.equal((await request("/certificates", "PUT", owner, { pfx: cert.pfx.toString("base64"), password: cert.password }, { "If-Match": '"missing"' })).status, 201);
+  const input = { ...nfeInput, idempotencyKey: randomUUID(), customerId: customer.id };
+  return { ...ctx, owner, other, writer, customer, input, authority, vault };
+}
+
+test("NF-e homologation preparation, signature, protocol and PDF are tenant isolated and do not create real notes or charges", async (t) => {
+  let authorizations = 0;
+  const provider: NfeTransportProvider = async (_binding, _sealed, identity, use) => use({ identity, async request(op) {
+    if (op.kind === "lookup") return { code: "217", reason: "Não consta na base de testes" };
+    authorizations++;
+    const info = validateSignedNfe(Buffer.from(op.xml));
+    return { code: "104", reason: "Fixture local", protocolXml: fixtureNfeProtocol(info.key, info.digest) };
+  } });
+  const { a, b, owner, other, writer, customer, input, request, prisma } = await setupNfe(t, provider);
+  const base = "/nfe-homologation/documents";
+  assert.equal((await request(base, "POST", writer, input)).status, 403);
+  assert.equal((await request(base, "POST", owner, { ...input, environment: "PRODUCTION" })).status, 400);
+  const created = await request(base, "POST", owner, input);
+  assert.equal(created.status, 201, await created.clone().text());
+  const row = await created.json(), path = base + "/" + row.id;
+  assert.equal(row.number, 1); assert.equal(row.status, "DRAFT");
+  assert.equal((await (await request(base, "POST", owner, input)).json()).id, row.id);
+  assert.equal((await request(base, "POST", owner, { ...input, nature: "Dados divergentes" })).status, 409);
+  assert.equal((await request(path, "GET", other)).status, 404);
+  assert.equal((await request(path + "/pdf", "GET", other)).status, 404);
+  assert.equal((await request(path + "/xml", "GET", other)).status, 404);
+  const foreign = await prisma.customer.create({ data: { organizationId: b.id, name: "Outro tenant", federalTaxId: "22222222000191" } });
+  assert.equal((await request(base, "POST", owner, { ...input, idempotencyKey: randomUUID(), customerId: foreign.id })).status, 404);
+  await assert.rejects(prisma.nfeHomologationDocument.update({ where: { id: row.id }, data: { customerId: foreign.id } }));
+  await assert.rejects(prisma.nfeHomologationDocument.update({ where: { id: row.id }, data: { environment: "PRODUCTION" } }));
+  const signedResponse = await request(path + "/sign", "POST", owner, {}, { "If-Match": `"${row.updatedAt}"` });
+  assert.equal(signedResponse.status, 200, await signedResponse.clone().text());
+  const signed = await signedResponse.json(); assert.equal(signed.status, "SIGNED");
+  assert.equal((await request(path + "/sign", "POST", other, {}, { "If-Match": `"${signed.updatedAt}"` })).status, 404);
+  assert.equal((await request(path + "/submit", "POST", owner, { confirmHomologation: false }, { "If-Match": `"${signed.updatedAt}"` })).status, 400);
+  const issued = await request(path + "/submit", "POST", owner, { confirmHomologation: true }, { "If-Match": `"${signed.updatedAt}"` });
+  assert.equal(issued.status, 200, await issued.clone().text());
+  const result = await issued.json(); assert.equal(result.status, "AUTHORIZED");
+  const replay = await request(path + "/submit", "POST", owner, { confirmHomologation: true }, { "If-Match": `"${result.updatedAt}"` });
+  assert.equal(replay.status, 200); assert.equal(authorizations, 1);
+  const xml = await request(path + "/xml", "GET", owner); assert.match(await xml.text(), /<nfeProc/);
+  const pdf = await request(path + "/pdf", "GET", owner); assert.match(pdf.headers.get("content-type") ?? "", /application\/pdf/);
+  assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString(), "%PDF-");
+  assert.equal(await prisma.invoice.count({ where: { organizationId: a.id } }), 0);
+  assert.equal(await prisma.boleto.count({ where: { organizationId: a.id } }), 0);
+  assert.equal(await prisma.stockMovement.count({ where: { organizationId: a.id } }), 0);
+  assert.equal(await prisma.nfeHomologationDocument.count({ where: { organizationId: a.id, customerId: customer.id } }), 1);
+  assert.ok(await prisma.registrationAuditEvent.count({ where: { organizationId: a.id, entity: "NFE_HOMOLOGATION_DOCUMENT" } }) >= 3);
+});
+
+test("NF-e concurrent submissions and a timeout reconcile without another POST or cross-tenant adoption", async (t) => {
+  let sent = 0, protocolXml: string | undefined;
+  const provider: NfeTransportProvider = async (_binding, _sealed, identity, use) => use({ identity, async request(op) {
+    if (op.kind === "lookup") return protocolXml ? { code: "100", reason: "Fixture local", protocolXml } : { code: "217", reason: "Não localizada" };
+    sent++; const info = validateSignedNfe(Buffer.from(op.xml)); protocolXml = fixtureNfeProtocol(info.key, info.digest);
+    throw new Error("Timeout após receber o lote de teste");
+  } });
+  const { owner, other, input, request, prisma, a } = await setupNfe(t, provider);
+  const created = await (await request("/nfe-homologation/documents", "POST", owner, input)).json();
+  const path = "/nfe-homologation/documents/" + created.id;
+  const signed = await (await request(path + "/sign", "POST", owner, {}, { "If-Match": `"${created.updatedAt}"` })).json();
+  const headers = { "If-Match": `"${signed.updatedAt}"` };
+  const results = await Promise.all([request(path + "/submit", "POST", owner, { confirmHomologation: true }, headers), request(path + "/submit", "POST", owner, { confirmHomologation: true }, headers)]);
+  assert.ok(results.every((r) => [200, 409].includes(r.status)));
+  assert.equal(sent, 1);
+  const current = await (await request(path, "GET", owner)).json();
+  assert.equal((await request(path + "/reconcile", "POST", other, {}, { "If-Match": `"${current.updatedAt}"` })).status, 404);
+  const reconciled = await request(path + "/reconcile", "POST", owner, {}, { "If-Match": `"${current.updatedAt}"` });
+  assert.equal(reconciled.status, 200, await reconciled.clone().text());
+  assert.equal((await reconciled.json()).status, "AUTHORIZED"); assert.equal(sent, 1);
+  assert.equal(await prisma.nfeHomologationDocument.count({ where: { organizationId: a.id, attemptedAt: { not: null } } }), 1);
+});
+
+test("NF-e import validates issuer and recipient and reserves unique numbering under concurrent preparation", async (t) => {
+  const { owner, customer, input, request, a, prisma } = await setupNfe(t, false);
+  const base = "/nfe-homologation/documents";
+  const responses = await Promise.all([request(base, "POST", owner, input), request(base, "POST", owner, input)]);
+  assert.ok(responses.every((r) => r.status === 201));
+  const rows = await Promise.all(responses.map((r) => r.json())); assert.equal(rows[0].id, rows[1].id);
+  const more = await Promise.all([request(base, "POST", owner, { ...input, idempotencyKey: randomUUID() }), request(base, "POST", owner, { ...input, idempotencyKey: randomUUID() })]);
+  const numbers = await Promise.all(more.map(async (r) => { assert.equal(r.status, 201); return (await r.json()).number; }));
+  assert.deepEqual(numbers.sort(), [2, 3]);
+  const draft = createNfeDraft(input, { ...nfeParty, document: a.cnpj }, { ...nfeParty, document: customer.federalTaxId }, 100, "2026-11-30T10:00:00-03:00", "12345678");
+  const imported = { idempotencyKey: randomUUID(), customerId: customer.id, xml: draft.xml.toString(), taxesReviewed: true };
+  assert.equal((await request("/nfe-homologation/import", "POST", owner, { ...imported, xml: imported.xml.replace("<tpAmb>2", "<tpAmb>1") })).status, 422);
+  assert.equal((await request("/nfe-homologation/import", "POST", owner, { ...imported, xml: imported.xml.replace(customer.federalTaxId, "22222222000191") })).status, 422);
+  const result = await request("/nfe-homologation/import", "POST", owner, imported);
+  assert.equal(result.status, 201, await result.clone().text());
+  assert.equal((await result.json()).number, 100);
+  const next = await request(base, "POST", owner, { ...input, idempotencyKey: randomUUID() });
+  assert.equal(next.status, 201); assert.equal((await next.json()).number, 101);
+  assert.equal(await prisma.invoice.count({ where: { organizationId: a.id } }), 0);
+});
+
+test("NF-e feature switch blocks all sends while preview and signing stay available", async (t) => {
+  const { owner, input, request } = await setupNfe(t, false);
+  assert.equal((await (await request("/nfe-homologation/config", "GET", owner)).json()).transmissionEnabled, false);
+  const created = await (await request("/nfe-homologation/documents", "POST", owner, input)).json();
+  const path = "/nfe-homologation/documents/" + created.id;
+  const signed = await (await request(path + "/sign", "POST", owner, {}, { "If-Match": `"${created.updatedAt}"` })).json();
+  const blocked = await request(path + "/submit", "POST", owner, { confirmHomologation: true }, { "If-Match": `"${signed.updatedAt}"` });
+  assert.equal(blocked.status, 409); assert.equal((await blocked.json()).code, "nfe-homologation-disabled");
+  assert.equal((await request(path + "/pdf", "GET", owner)).status, 200);
+});
+
+test("SC NF-e status uses only the owner's tenant and current A1, never creates invoices", async (t) => {
+  const authority = testAuthority();
+  const calls: { organizationId: string; cnpj: string }[] = [];
+  const vault = { ...createCertificateVault(randomBytes(32).toString("base64url"), authority.root),
+    async checkNfeScStatus(binding, _sealed, identity) {
+      calls.push({ organizationId: binding.organizationId, cnpj: identity.cnpj });
+      return { environment: "HOMOLOGATION" as const, state: "SC" as const, status: "107", reason: "Fixture local",
+        available: true, checkedAt: "2026-11-30T12:00:00-03:00" };
+    },
+  } satisfies CertificateVault;
+  const { a, b, shared, ownerB, operator, prisma, request, login } = await setup(t, vault);
+  await prisma.organization.updateMany({ where: { id: { in: [a.id, b.id] } }, data: { state: "SC", cityIbgeCode: "4212809" } });
+  const owner = await login(shared.email, a.cnpj), other = await login(ownerB.email, b.cnpj), writer = await login(operator.email, a.cnpj);
+  const cert = authority.issue(a.cnpj);
+  const uploaded = await request("/certificates", "PUT", owner, { pfx: cert.pfx.toString("base64"), password: cert.password }, { "If-Match": '"missing"' });
+  assert.equal(uploaded.status, 201);
+  const { certificate } = await uploaded.json();
+  assert.equal((await (await request("/certificates", "GET", owner)).json()).nfeStatusEnabled, true);
+  const path = "/certificates/nfe-homologation-status", headers = { "If-Match": `"${certificate.version}"` };
+  assert.equal((await request(path, "POST", writer, {}, headers)).status, 403);
+  assert.equal((await request(path, "POST", owner, { environment: "PRODUCTION" }, headers)).status, 400);
+  assert.equal((await request(path, "POST", owner, {}, { ...headers, "X-Forwarded-Proto": "http" })).status, 403);
+  assert.equal((await request(path, "POST", other, {}, headers)).status, 409);
+  assert.deepEqual(calls, []);
+  const response = await request(path, "POST", owner, {}, headers);
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await response.json()).environment, "HOMOLOGATION");
+  assert.deepEqual(calls, [{ organizationId: a.id, cnpj: a.cnpj }]);
+  assert.equal((await request(path, "POST", owner, {}, headers)).status, 429);
+  assert.equal(await prisma.invoice.count({ where: { organizationId: a.id } }), 0);
+  assert.equal(await prisma.registrationAuditEvent.count({ where: { organizationId: a.id, actorUserId: shared.id,
+    entity: "FISCAL_CERTIFICATE", action: "NFE_HOMOLOGATION_STATUS" } }), 1);
+});
+
+test("NF-e diagnostic refuses other states and stale certificate versions before consulting", async (t) => {
+  const authority = testAuthority();
+  let calls = 0;
+  const vault = { ...createCertificateVault(randomBytes(32).toString("base64url"), authority.root),
+    async checkNfeScStatus() { calls++; throw new Error("Must not call the authority"); },
+  } satisfies CertificateVault;
+  const { a, b, shared, ownerB, prisma, request, login } = await setup(t, vault);
+  await prisma.organization.update({ where: { id: a.id }, data: { state: "SP", cityIbgeCode: "3550308" } });
+  await prisma.organization.update({ where: { id: b.id }, data: { state: "SC", cityIbgeCode: "4212809" } });
+  const owner = await login(shared.email, a.cnpj), other = await login(ownerB.email, b.cnpj);
+  assert.equal((await (await request("/certificates", "GET", owner)).json()).nfeStatusEnabled, undefined);
+  const cert = authority.issue(b.cnpj.replace(/[./-]/g, ""));
+  assert.equal((await request("/certificates", "PUT", other, { pfx: cert.pfx.toString("base64"), password: cert.password }, { "If-Match": '"missing"' })).status, 201);
+  const path = "/certificates/nfe-homologation-status", headers = { "If-Match": `"${randomUUID()}"` };
+  const wrongState = await request(path, "POST", owner, {}, headers);
+  assert.equal((await wrongState.json()).code, "nfe-sc-only");
+  const stale = await request(path, "POST", other, {}, headers);
+  assert.equal((await stale.json()).code, "certificate-changed");
+  assert.equal(calls, 0);
 });
 
 test("production lookup uses only the enabled company's A1 and leaves its invoices untouched", async (t) => {

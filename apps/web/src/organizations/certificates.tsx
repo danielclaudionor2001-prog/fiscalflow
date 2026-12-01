@@ -2,6 +2,7 @@ import { timestampLabel } from "../format";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { errorMessage, RegistrationError, useRegistrationRequest, type PageAccess } from "../registrations/api";
 import { ProductionNoteLookup } from "./production-lookup";
+import { NfeHomologationStatus } from "./nfe-status";
 import { Icon } from "../ui";
 import { CertificateExpiryNotice, notifyCertificateChanged, useCertificateClock } from "./certificate-expiry";
 import { certificateValidity } from "./certificate-status";
@@ -9,6 +10,7 @@ import { certificateValidity } from "./certificate-status";
 type Status = {
   enabled: boolean;
   productionLookupEnabled?: boolean;
+  nfeStatusEnabled?: boolean;
   certificate: { version: string; validFrom: string; validUntil: string; savedAt: string; expired: boolean } | null;
 };
 
@@ -163,6 +165,8 @@ export function CertificatesPage({ organizationId, role, endSession }: PageAcces
           </div> : <button type="button" className="button-secondary" disabled={busy} onClick={() => setConfirm(true)}>Remover certificado</button>
         )}
       </section>
+      {status?.nfeStatusEnabled && certificate && validity && !["expired", "upcoming"].includes(validity.kind) && !certificate.expired && role === "OWNER" &&
+        <NfeHomologationStatus key={certificate.version} version={certificate.version} request={request} />}
       {status?.productionLookupEnabled && certificate && validity && !["expired", "upcoming"].includes(validity.kind) && !certificate.expired && role === "OWNER" &&
         <ProductionNoteLookup key={certificate.version} request={request} />}
       {status?.enabled && role === "OWNER" && !confirm && (

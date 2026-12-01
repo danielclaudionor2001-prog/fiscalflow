@@ -2,6 +2,9 @@ import { parentPort, workerData } from "node:worker_threads";
 import { loadHomologationCredential, loadTrustedA1 } from "./certificate.ts";
 import { signHomologationDps, signProductionDps, type DpsEnvironment } from "./documents.ts";
 import { FiscalError } from "./errors.ts";
+import { checkNfeScService } from "./nfe-status.ts";
+import { nfeHomologationTransport, type NfeOperation } from "./nfe-transport.ts";
+import { signNfe } from "./nfe-xml.ts";
 import { summarizeSefinProductionNote } from "./sefin.ts";
 import { getSefinProductionNote, sefinProductionTransport, sefinTransport, type SefinTransport } from "./sefin-transport.ts";
 
@@ -13,6 +16,9 @@ export type CertificateTask = {
   cnpj: string;
   unsigned?: Uint8Array;
   environment?: DpsEnvironment;
+  nfeStatus?: { fingerprint: string };
+  nfeSign?: { xml: Uint8Array };
+  nfeRequest?: { fingerprint: string; operation: NfeOperation };
   sefin?: { fingerprint: string } & (
     | { kind: "homologation"; operation: Parameters<SefinTransport["request"]> }
     | { kind: "production-lookup"; accessKey: string }
@@ -23,7 +29,23 @@ export type CertificateTask = {
 const task = workerData as CertificateTask;
 const pfx = Buffer.from(task.pfx.buffer, task.pfx.byteOffset, task.pfx.byteLength);
 try {
-  if (task.sefin) {
+  if (task.nfeSign) {
+    const key = loadTrustedA1(pfx, task.passphrase, task.roots, task.cnpj, task.intermediates);
+    pfx.fill(0);
+    parentPort?.postMessage({ result: signNfe(Buffer.from(task.nfeSign.xml), key) });
+  } else if (task.nfeRequest) {
+    const credential = loadHomologationCredential(pfx, task.passphrase, task);
+    if (credential.fingerprint !== task.nfeRequest.fingerprint) throw new FiscalError("certificate-holder-mismatch", "O A1 mudou.");
+    pfx.fill(0);
+    parentPort?.postMessage({ result: await nfeHomologationTransport(credential).request(task.nfeRequest.operation) });
+  } else if (task.nfeStatus) {
+    const credential = loadHomologationCredential(pfx, task.passphrase, task);
+    if (credential.fingerprint !== task.nfeStatus.fingerprint) {
+      throw new FiscalError("certificate-holder-mismatch", "O certificado da conexão diverge do cadastro.");
+    }
+    pfx.fill(0);
+    parentPort?.postMessage({ result: await checkNfeScService(credential) });
+  } else if (task.sefin) {
     const credential = loadHomologationCredential(pfx, task.passphrase, task);
     if (credential.fingerprint !== task.sefin.fingerprint) {
       throw new FiscalError("certificate-holder-mismatch", "O certificado da conexão diverge do cadastro.");

@@ -1,0 +1,2 @@
+# Preserve the official NF-e schema files, including their original line endings and whitespace.
+apps/api/fiscal-schemas/nfe-010h-v1.03/*.xsd -text whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol

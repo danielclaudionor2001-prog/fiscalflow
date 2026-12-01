@@ -120,6 +120,15 @@ test("DPS validation uses the official schemas, signature and production-restric
   assert.throws(() => validateDps(Buffer.from('<!DOCTYPE DPS SYSTEM "file:///secret">' + signedDps)), { code: "invalid-xml" });
 });
 
+test("NFS-e local signing and official XSD validation also support Balneário Piçarras SC", () => {
+  const scCity = "4212809";
+  const key = loadHomologationSigningKey(certificate.pfx, certificate.passphrase);
+  const signed = signHomologationDps(dpsDocument(unsignedDps.replaceAll(city, scCity)), key);
+  assert.equal(validateDps(signed.xml).id, id.replace(city, scCity));
+  assert.match(signed.xml.toString(), /<cLocEmi>4212809<\/cLocEmi>/);
+  assert.match(signed.xml.toString(), /<tpAmb>2<\/tpAmb>/);
+});
+
 test("CLI validates a signed fixture locally without reading a credential", async (t) => {
   const { directory } = await journal(t);
   const file = join(directory, "fixture.xml");

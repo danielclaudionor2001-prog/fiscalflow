@@ -2,6 +2,10 @@
 
 SaaS multiempresa para gestão e emissão de NFS-e Nacional. O painel exige autenticação e permite gerenciar organizações, clientes, serviços, notas avulsas, recorrências e certificados por empresa. O painel prepara e assina DPS de produção restrita. O envio de teste pode ser habilitado por configuração.
 
+## NF-e de produtos em homologação
+
+A área **Fiscal → NF-e de produtos · testes** prepara NF-e 55 de Santa Catarina, assina no cofre A1, confere o resultado da SEFAZ e gera XML e DANFE em PDF. O formulário inicial é para vendas internas simples de Simples/MEI em 2026; outras operações usam importação de XML revisado. O envio vem desligado (`NFE_HOMOLOGATION_ENABLED=false`) e o módulo não emite em produção. A homologação externa com a empresa emitente ainda está pendente. Consulte o [escopo e passo a passo](docs/NFE-SC-HOMOLOGATION.md).
+
 ## Guia do cliente
 
 O [Guia do Cliente do Fiscal Floow (PDF)](docs/Guia-do-Cliente-Fiscal-Floow.pdf) explica o primeiro acesso e as rotinas do painel com capturas da empresa de demonstração.

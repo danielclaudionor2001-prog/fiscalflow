@@ -1,0 +1,171 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { errorMessage, RegistrationError, useRegistrationRequest, useRegistrationResponse, type PageAccess } from "../registrations/api";
+import { formatDocument, timestampLabel } from "../format";
+import { Icon } from "../ui";
+import "./nfe-products.css";
+
+type Row = { id: string; accessKey: string; series: number; number: number; status: string; updatedAt: string; protocol?: string;
+  responseCode?: string; responseReason?: string; attemptedAt?: string; customer: { name: string } };
+type Details = Row & { summary: { nature: string; issuedAt: string; issuer: { name: string; document: string }; recipient: { name: string; document: string };
+  items: { code: string; description: string; quantity: string; unit: string; unitPrice: string; total: string; cst: string; cfop: string; ncm: string }[]; total: { vNF: string } } };
+type Config = { preparationEnabled: boolean; transmissionEnabled: boolean; companySupported: boolean };
+type Customer = { id: string; name: string; federalTaxId: string };
+type Item = { uiId: string; code: string; description: string; quantity: string; unitPrice: string; unit: string; ncm: string; cfop: string; origin: string; csosn: string; pisCst: string; cofinsCst: string };
+const newItem = (): Item => ({ uiId: crypto.randomUUID(), code: "", description: "", quantity: "1", unitPrice: "", unit: "UN", ncm: "", cfop: "", origin: "", csosn: "", pisCst: "", cofinsCst: "" });
+const labels: Record<string, string> = { DRAFT: "Rascunho de teste", SIGNED: "Assinada · revisar", PENDING: "Consulta necessária", INDETERMINATE: "Resultado não confirmado", AUTHORIZED: "Autorizada em homologação", REJECTED: "Rejeitada em homologação" };
+const errors: Record<string, string> = {
+  "nfe-sc-only": "Cadastre a UF SC e o município correto na Organização para preparar este teste.",
+  "nfe-advanced-xml-required": "O formulário simplificado atende Simples/MEI em 2026. Para outro regime ou período, importe o XML de homologação com a tributação revisada.",
+  "nfe-address-required": "Complete o endereço, município IBGE e CEP da empresa e do cliente nos cadastros.",
+  "nfe-registration-required": "Confira o CNPJ, a inscrição estadual do emitente e o documento do destinatário.",
+  "nfe-recipient-ie-required": "Para destinatário contribuinte, cadastre a inscrição estadual do cliente.",
+  "nfe-internal-sc-only": "Este formulário atende vendas internas em SC. Para outra operação, use a importação de XML de homologação.",
+  "nfe-recipient-mismatch": "O CPF/CNPJ do destinatário do XML deve corresponder ao cliente selecionado.",
+  "nfe-mei-csosn-required": "Revise o CSOSN dos itens para o regime MEI com seu responsável fiscal.",
+  "nfe-idempotency-conflict": "Essa solicitação já foi usada com outros dados. Reabra um novo teste para mudar as informações.",
+  "nfe-number-used": "Esta série, número ou chave já está reservada nesta empresa. Confira a lista antes de criar outro teste.",
+  "nfe-changed": "O documento mudou. Abra novamente a revisão para conferir a situação atual.",
+  "nfe-issuer-changed": "O emitente mudou desde a preparação. Revise o cadastro da organização e prepare um novo teste.",
+  "nfe-homologation-only": "Use somente NF-e modelo 55 de SC em homologação, saída normal e DANFE retrato. O nome do destinatário deve ser o texto oficial de testes.",
+  "nfe-invalid-schema": "O XML não atende ao esquema oficial PL 010h v1.03. Revise os campos e a tributação antes de assinar.",
+  "invalid-nfe-xml": "Confira a estrutura, a chave e os campos do XML de homologação.",
+  "nfe-already-signed": "Importe um XML de homologação ainda não assinado. O A1 da empresa fará a assinatura no cofre.",
+  "nfe-homologation-disabled": "O envio de homologação ainda está desabilitado no servidor. Você pode revisar e baixar a prévia.",
+  "certificate-holder-mismatch": "O emitente do XML e o A1 devem corresponder ao CNPJ da empresa aberta.",
+  "valid-certificate-required": "Cadastre um A1 vigente desta empresa em Certificados para assinar ou consultar.",
+  "certificate-changed": "O A1 mudou. Se ainda não houve envio, assine novamente antes de continuar.",
+  "certificate-unavailable": "O cofre A1 está indisponível. Confira a configuração antes de assinar.",
+  "homologation-busy": "Outra operação fiscal está em andamento. Aguarde alguns instantes.",
+};
+const message = (e: unknown) => e instanceof RegistrationError && e.code && Object.hasOwn(errors, e.code) ? errors[e.code] : errorMessage(e);
+const money = (s: string) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(s));
+
+export function NfeProductsPage({ organizationId, role, endSession }: PageAccess) {
+  const request = useRegistrationRequest(organizationId, endSession), response = useRegistrationResponse(organizationId, endSession);
+  const [config, setConfig] = useState<Config>();
+  const [rows, setRows] = useState<Row[]>([]), [page, setPage] = useState(1), [total, setTotal] = useState(0);
+  const [reload, setReload] = useState(0), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<"create" | "import" | null>(null), [items, setItems] = useState<Item[]>([newItem()]);
+  const [customerQuery, setCustomerQuery] = useState(""), [customers, setCustomers] = useState<Customer[]>([]), [customer, setCustomer] = useState("");
+  const [xml, setXml] = useState(""), [selectedId, setSelectedId] = useState<string>(), [detail, setDetail] = useState<Details>(), [confirm, setConfirm] = useState(false);
+  const requestKey = useRef(crypto.randomUUID()), canManage = role === "OWNER";
+  useEffect(() => {
+    const controller = new AbortController();
+    Promise.all([request<Config>("nfe-homologation/config", { signal: controller.signal }),
+      request<{ items: Row[]; total: number }>(`nfe-homologation/documents?page=${page}&limit=20`, { signal: controller.signal })])
+      .then(([cfg, list]) => { if (!controller.signal.aborted) { setConfig(cfg); setRows(list.items); setTotal(list.total); } })
+      .catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
+    return () => controller.abort();
+  }, [request, page, reload]);
+  useEffect(() => {
+    if (!mode) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const q = new URLSearchParams({ limit: "100", sort: "name_asc", ...(customerQuery.trim() && { q: customerQuery.trim() }) });
+      request<{ items: Customer[] }>("customers?" + q, { signal: controller.signal }).then((data) => { if (!controller.signal.aborted) setCustomers(data.items); })
+        .catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
+    }, 200);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [request, customerQuery, mode]);
+  useEffect(() => {
+    setDetail(undefined); setConfirm(false);
+    if (!selectedId) return;
+    const controller = new AbortController();
+    request<Details>("nfe-homologation/documents/" + encodeURIComponent(selectedId), { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setDetail(data); }).catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
+    return () => controller.abort();
+  }, [request, selectedId, reload]);
+  function open(mode: "create" | "import") {
+    requestKey.current = crypto.randomUUID(); setMode(mode); setSelectedId(undefined); setError(""); setConfirm(false);
+  }
+  function changeItem(id: string, field: keyof Item, value: string) { setItems((current) => current.map((item) => item.uiId === id ? { ...item, [field]: value } : item)); }
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); if (busy || !mode) return;
+    const form = new FormData(event.currentTarget);
+    setBusy(true); setError("");
+    try {
+      const body = mode === "import" ? { idempotencyKey: requestKey.current, customerId: customer, taxesReviewed: true, xml } : {
+        idempotencyKey: requestKey.current, customerId: customer, series: Number(form.get("series")), nature: form.get("nature"),
+        finalConsumer: form.get("finalConsumer") === "1", presence: form.get("presence"), recipientIeIndicator: form.get("recipientIeIndicator"), taxesReviewed: true,
+        items: items.map(({ uiId: _id, ...item }) => ({ ...item, quantity: item.quantity.replace(",", "."),
+          unitPrice: Number(item.unitPrice.includes(",") ? item.unitPrice.replaceAll(".", "").replace(",", ".") : item.unitPrice).toFixed(2) })),
+      };
+      const saved = await request<Row>("nfe-homologation/" + (mode === "import" ? "import" : "documents"), {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      setSelectedId(saved.id); setMode(null); requestKey.current = crypto.randomUUID(); setItems([newItem()]); setXml(""); setPage(1); setReload((v) => v + 1);
+    } catch (e) { setError(message(e)); } finally { setBusy(false); }
+  }
+  async function act(operation: "sign" | "submit" | "reconcile") {
+    if (!detail || busy || (operation === "submit" && !confirm)) return;
+    setBusy(true); setError("");
+    try {
+      await request<Row>(`nfe-homologation/documents/${encodeURIComponent(detail.id)}/${operation}`, {
+        method: "POST", headers: { "Content-Type": "application/json", "If-Match": `"${detail.updatedAt}"` },
+        body: JSON.stringify(operation === "submit" ? { confirmHomologation: true } : {}),
+      }); setConfirm(false); setReload((v) => v + 1);
+    } catch (e) { setError(message(e)); } finally { setBusy(false); }
+  }
+  async function download(file: "xml" | "pdf") {
+    if (!detail || busy) return; setBusy(true); setError("");
+    try {
+      const result = await response(`nfe-homologation/documents/${encodeURIComponent(detail.id)}/${file}`);
+      const url = URL.createObjectURL(await result.blob()); const a = document.createElement("a");
+      a.href = url; a.download = `NF-e-${detail.series}-${detail.number}-${detail.status === "AUTHORIZED" ? "homologacao" : "previa-nao-autorizada"}.${file}`;
+      document.body.append(a); a.click(); a.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    } catch (e) { setError(message(e)); } finally { setBusy(false); }
+  }
+  return <div className="registry nfe-products">
+    <section className="nfe-test-banner"><span className="nfe-test-icon"><Icon name="shield" /></span><div><strong>NF-e modelo 55 · Homologação de Santa Catarina</strong><p>Prepare, revise e teste notas de produtos. Todos os documentos desta área são de testes, sem valor fiscal. A emissão em produção está bloqueada.</p></div></section>
+    {error && <p role="alert" className="registry-error">{error}</p>}
+    {config && !config.companySupported && <p className="registry-notice">Esta etapa atende empresas de Santa Catarina. Confira a UF e o código IBGE em <a href="#organizacao">Organização</a>. Nenhum cadastro será alterado automaticamente.</p>}
+    {config && !config.transmissionEnabled && <p className="registry-notice">O envio à SEFAZ de homologação está desligado. Você pode preparar a revisão e o DANFE de prévia; nenhum documento será transmitido.</p>}
+    <section className="registry-card nfe-workspace">
+      <div className="nfe-section-heading"><div><span className="certificate-eyebrow">MERCADORIAS E PRODUTOS</span><h2>Laboratório de NF-e</h2><p>XML, assinatura A1 e DANFE no mesmo fluxo de conferência.</p></div>
+        {canManage && config?.companySupported && <div className="record-actions"><button type="button" disabled={busy} onClick={() => open("create")}><Icon name="plus" />Novo teste</button><button type="button" className="button-secondary" disabled={busy} onClick={() => open("import")}>Importar XML</button></div>}
+      </div>
+      {!config && !error && <p role="status">Carregando ambiente de testes…</p>}
+      <div className="nfe-steps"><span>1. Preparar dados</span><span>2. Assinar e revisar</span><span>3. Testar na SEFAZ</span><span>4. Baixar XML e DANFE</span></div>
+    </section>
+    {mode && <form className="registry-card record-form nfe-editor" onSubmit={create}>
+      <div className="nfe-section-heading"><h2>{mode === "import" ? "Importar XML de homologação" : "Novo teste de venda interna"}</h2><button type="button" className="button-secondary" disabled={busy} onClick={() => setMode(null)}>Fechar</button></div>
+      <p>{mode === "create" ? "Formulário inicial para Simples/MEI em 2026: venda interna em SC, sem ST, sem crédito de ICMS, sem frete ou cobrança. Informe os códigos confirmados pelo responsável fiscal. Para outras operações, use XML revisado." : "Selecione o cliente e um XML NF-e 4.00 ainda não assinado, com tpAmb=2, emitente da empresa e destinatário identificado pelo texto oficial de homologação. O XML será validado pelo esquema oficial antes do envio."}</p>
+      <div className="nfe-form-grid"><label>Pesquisar cliente<input value={customerQuery} onChange={(e) => setCustomerQuery(e.target.value)} placeholder="Nome, CPF ou CNPJ" disabled={busy} /></label>
+        <label>Cliente do teste<select required value={customer} onChange={(e) => setCustomer(e.target.value)} disabled={busy}><option value="">Selecione o cliente</option>{customers.map((c) => <option key={c.id} value={c.id}>{c.name} · {formatDocument(c.federalTaxId)}</option>)}</select></label></div>
+      {mode === "import" ? <><label>Arquivo XML<input type="file" accept=".xml,application/xml,text/xml" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; if (!file) return; if (file.size > 1024 * 1024) { setError("Selecione um XML de até 1 MB."); return; } void file.text().then(setXml).catch(() => setError("Não foi possível ler o arquivo.")); }} /></label><label>XML para conferência<textarea required rows={10} value={xml} onChange={(e) => setXml(e.target.value)} maxLength={1024 * 1024} spellCheck={false} disabled={busy} /></label></> : <>
+        <div className="nfe-form-grid"><label>Série de homologação<input name="series" type="number" min={0} max={889} defaultValue={1} required disabled={busy} /></label><label>Natureza da operação<input name="nature" maxLength={60} placeholder="Informe a natureza da operação de teste" required disabled={busy} /></label>
+          <label>Consumidor final<select name="finalConsumer" defaultValue="" required disabled={busy}><option value="">Selecione</option><option value="1">Sim</option><option value="0">Não</option></select></label>
+          <label>Presença do comprador<select name="presence" defaultValue="" required disabled={busy}><option value="">Selecione</option><option value="1">Presencial</option><option value="2">Internet</option><option value="3">Telefone</option><option value="4">Entrega em domicílio</option><option value="9">Outros</option><option value="0">Não se aplica</option></select></label>
+          <label>Inscrição estadual do destinatário<select name="recipientIeIndicator" defaultValue="" required disabled={busy}><option value="">Selecione</option><option value="1">Contribuinte com IE cadastrada</option><option value="2">Contribuinte isento</option><option value="9">Não contribuinte</option></select></label></div>
+        <p>A data e a hora de emissão serão registradas ao preparar o teste. A numeração é reservada por empresa e série, separada das NFS-e.</p>
+        {items.map((item, index) => <fieldset className="nfe-item" key={item.uiId} disabled={busy}><legend>Produto {index + 1}</legend><div className="nfe-form-grid">
+          {([['code', 'Código do produto'], ['description', 'Descrição'], ['ncm', 'NCM (8 dígitos)'], ['unit', 'Unidade'], ['quantity', 'Quantidade'], ['unitPrice', 'Valor unitário (R$)']] as const).map(([field, label]) => <label key={field}>{label}<input required value={item[field]} inputMode={['quantity', 'unitPrice'].includes(field) ? 'decimal' : undefined} maxLength={field === 'description' ? 120 : field === 'code' ? 60 : field === 'unit' ? 6 : field === 'ncm' ? 8 : 20} onChange={(e) => changeItem(item.uiId, field, e.target.value)} /></label>)}
+          <label>CFOP<select required value={item.cfop} onChange={(e) => changeItem(item.uiId, "cfop", e.target.value)}><option value="">Selecione o código confirmado</option><option value="5101">5101 · Produção do estabelecimento</option><option value="5102">5102 · Mercadoria de terceiros</option></select></label>
+          <label>Origem<select required value={item.origin} onChange={(e) => changeItem(item.uiId, "origin", e.target.value)}><option value="">Selecione</option>{["0", "1", "2", "3", "4", "5", "6", "7", "8"].map((code) => <option key={code} value={code}>{code}{code === "0" ? " · Nacional" : " · Conforme classificação fiscal"}</option>)}</select></label>
+          <label>CSOSN<select required value={item.csosn} onChange={(e) => changeItem(item.uiId, "csosn", e.target.value)}><option value="">Selecione</option><option value="102">102 · Sem permissão de crédito</option><option value="103">103 · Isenção por faixa de receita</option><option value="300">300 · Imune</option><option value="400">400 · Não tributada</option></select></label>
+          {([['pisCst', 'CST do PIS'], ['cofinsCst', 'CST da COFINS']] as const).map(([field, label]) => <label key={field}>{label}<select required value={item[field]} onChange={(e) => changeItem(item.uiId, field, e.target.value)}><option value="">Selecione</option>{["04", "05", "06", "07", "08", "09"].map((code) => <option key={code} value={code}>{code} · Conforme enquadramento confirmado</option>)}</select></label>)}
+        </div>{items.length > 1 && <button type="button" className="button-secondary" onClick={() => setItems((all) => all.filter((i) => i.uiId !== item.uiId))}>Remover item</button>}</fieldset>)}
+        <button type="button" className="button-secondary" disabled={busy || items.length >= 100} onClick={() => setItems((current) => [...current, newItem()])}><Icon name="plus" />Adicionar produto</button>
+      </>}
+      <label className="nfe-consent"><input type="checkbox" required disabled={busy} />Conferi os documentos, endereços e enquadramento fiscal para este teste. Esta preparação não representa venda, cobrança ou emissão em produção.</label>
+      <button disabled={busy}>{busy ? "Preparando…" : "Preparar para revisão · sem enviar"}</button>
+    </form>}
+    {selectedId && !detail && !error && <p role="status">Abrindo conferência…</p>}
+    {detail && <section className="registry-card nfe-review"><div className="nfe-section-heading"><div><span className="certificate-eyebrow">CONFERÊNCIA · SEM VALOR FISCAL</span><h2>NF-e {detail.number} · Série {detail.series}</h2><span className={"nfe-status nfe-status-" + detail.status.toLowerCase()}>{labels[detail.status] ?? detail.status}</span></div><button type="button" className="button-secondary" onClick={() => setSelectedId(undefined)} disabled={busy}>Fechar revisão</button></div>
+      <dl className="record-details"><dt>Emitente</dt><dd>{detail.summary.issuer.name} · {formatDocument(detail.summary.issuer.document)}</dd><dt>Cliente selecionado</dt><dd>{detail.customer.name} · {formatDocument(detail.summary.recipient.document)}</dd><dt>Natureza</dt><dd>{detail.summary.nature}</dd><dt>Emissão</dt><dd>{timestampLabel(detail.summary.issuedAt)}</dd><dt>Valor total</dt><dd><strong>{money(detail.summary.total.vNF)}</strong></dd><dt>Chave de acesso de teste</dt><dd className="nfe-key">{detail.accessKey}</dd>{detail.protocol && <><dt>Protocolo de homologação</dt><dd>{detail.protocol}</dd></>}</dl>
+      <div className="nfe-table-scroll"><table><thead><tr><th>Produto</th><th>NCM / CFOP</th><th>CST / CSOSN</th><th>Quantidade</th><th>Total</th></tr></thead><tbody>{detail.summary.items.map((item, i) => <tr key={i}><td>{item.code} · {item.description}</td><td>{item.ncm} / {item.cfop}</td><td>{item.cst}</td><td>{item.quantity} {item.unit}</td><td>{money(item.total)}</td></tr>)}</tbody></table></div>
+      {detail.responseReason && <p className={detail.status === "AUTHORIZED" ? "registry-notice" : "registry-error"} role="status">{detail.responseCode && detail.responseCode + " · "}{detail.responseReason}</p>}
+      <div className="record-actions"><button type="button" className="button-secondary" disabled={busy} onClick={() => void download("pdf")}><Icon name="document" />{detail.status === "AUTHORIZED" ? "Baixar DANFE de homologação" : "Baixar prévia do DANFE"}</button><button type="button" className="button-secondary" disabled={busy} onClick={() => void download("xml")}>Baixar XML{detail.status !== "AUTHORIZED" && " de prévia"}</button>
+        {canManage && ["DRAFT", "SIGNED"].includes(detail.status) && !detail.attemptedAt && <button type="button" disabled={busy || !config?.preparationEnabled} onClick={() => void act("sign")}>{busy ? "Processando…" : detail.status === "SIGNED" ? "Assinar novamente com o A1 atual" : "Assinar com A1 · sem enviar"}</button>}
+        {canManage && config?.transmissionEnabled && ["SIGNED", "PENDING", "INDETERMINATE"].includes(detail.status) && <button type="button" className="button-secondary" disabled={busy} onClick={() => void act("reconcile")}>Consultar resultado · sem reenviar</button>}
+      </div>
+      {canManage && detail.status === "SIGNED" && !detail.attemptedAt && config?.transmissionEnabled && <div className="nfe-send-confirm"><label className="nfe-consent"><input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} disabled={busy} />Conferi o XML e a prévia. Autorizo enviar somente esta NF-e ao ambiente de homologação, sem valor fiscal.</label><button type="button" disabled={busy || !confirm} onClick={() => void act("submit")}>{busy ? "Consultando / enviando teste…" : "Enviar somente para homologação"}</button></div>}
+      {["PENDING", "INDETERMINATE"].includes(detail.status) && <p>Uma tentativa já foi registrada. Use a consulta do resultado; este documento não será enviado novamente automaticamente.</p>}
+    </section>}
+    <section className="registry-card"><div className="nfe-section-heading"><h2>Histórico de testes <small>({total})</small></h2><button type="button" className="button-secondary" disabled={busy} onClick={() => { setError(""); setReload((v) => v + 1); }}>Atualizar</button></div>
+      {config && !rows.length && <div className="nfe-empty"><Icon name="document" /><h3>Nenhuma NF-e de teste preparada</h3><p>Os testes desta área ficam separados das notas reais e das cobranças da empresa.</p></div>}
+      <div className="nfe-test-list">{rows.map((row) => <button type="button" className="nfe-test-row" key={row.id} disabled={busy} onClick={() => { setMode(null); setSelectedId(row.id); setError(""); }}><span><strong>NF-e {row.number} · Série {row.series}</strong><small>{row.customer.name}</small></span><span className={"nfe-status nfe-status-" + row.status.toLowerCase()}>{labels[row.status] ?? row.status}</span><span>Revisar →</span></button>)}</div>
+      {(page > 1 || page * 20 < total) && <div className="record-actions registry-pagination"><button type="button" disabled={busy || page === 1} onClick={() => setPage((p) => p - 1)}>Anterior</button><span>Página {page}</span><button type="button" disabled={busy || page * 20 >= total} onClick={() => setPage((p) => p + 1)}>Próxima</button></div>}
+    </section>
+  </div>;
+}

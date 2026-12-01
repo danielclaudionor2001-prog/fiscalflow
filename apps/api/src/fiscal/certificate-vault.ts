@@ -6,12 +6,17 @@ import type { CertificateIdentity } from "./certificate.ts";
 import type { CertificateTask } from "./certificate-worker.ts";
 import type { DpsEnvironment } from "./documents.ts";
 import type { ProductionNoteSummary } from "./sefin.ts";
+import type { NfeServiceStatus } from "./nfe-status.ts";
+import type { NfeReply, NfeTransport } from "./nfe-transport.ts";
+import type { signNfe } from "./nfe-xml.ts";
 import type { SefinResponse, SefinTransport } from "./sefin-transport.ts";
 
 const nonceBytes = 12;
 const tagBytes = 16;
 const nonceEnd = nonceBytes + tagBytes;
 type Binding = { organizationId: string; version: string };
+export type NfeTransportProvider = <T>(binding: Binding, sealed: Uint8Array, identity: CertificateIdentity,
+  use: (transport: NfeTransport) => Promise<T>) => Promise<T>;
 type TaskResult = {
   fingerprint: string; validFrom: Date; validUntil: Date;
   signed?: { id: string; xml: Uint8Array };
@@ -50,7 +55,7 @@ async function runWorker<T>(task: CertificateTask, timeoutMs: number) {
     return await new Promise<T>((resolve, reject) => {
       worker.once("message", ({ result, error }: { result?: T; error?: string }) => {
         if (result) resolve(result);
-        else reject(new RequestError(error === "sefin-unreachable" ? 502 : 422, error ?? "invalid-certificate"));
+        else reject(new RequestError(["sefin-unreachable", "nfe-status-unreachable", "nfe-unreachable"].includes(error ?? "") ? 502 : 422, error ?? "invalid-certificate"));
       });
       const fail = () => reject(new RequestError(422, "certificate-processing-failed"));
       worker.once("error", fail);
@@ -149,6 +154,12 @@ export function createCertificateVault(keyValue: string, rootBundle: string, int
       }, 30_000),
     }));
 
+  const withNfeHomologationTransport: NfeTransportProvider = (binding, sealed, identity, use) =>
+    useSefin(binding, sealed, (pfx, passphrase) => use({ identity,
+      request: (operation) => runWorker<NfeReply>({ pfx, passphrase, roots, intermediates, cnpj: identity.cnpj,
+        nfeRequest: { fingerprint: identity.fingerprint, operation } }, 30_000),
+    }));
+
   const lookupProductionNote: ProductionNoteLookup = (binding, sealed, identity, accessKey) =>
     useSefin(binding, sealed, (pfx, passphrase) => runWorker<ProductionNoteSummary>({
       pfx, passphrase, roots, intermediates, cnpj: identity.cnpj,
@@ -188,6 +199,18 @@ export function createCertificateVault(keyValue: string, rootBundle: string, int
       return useSealed(binding, sealed, (pfx, passphrase) => runTask({ pfx, passphrase, roots, intermediates, cnpj, unsigned, environment }));
     },
     withHomologationTransport,
+    withNfeHomologationTransport,
+    signNfe(binding: Binding, sealed: Uint8Array, cnpj: string, xml: Buffer) {
+      return useSefin(binding, sealed, (pfx, passphrase) => runWorker<ReturnType<typeof signNfe>>({
+        pfx, passphrase, roots, intermediates, cnpj, nfeSign: { xml },
+      }, 15_000));
+    },
+    checkNfeScStatus(binding: Binding, sealed: Uint8Array, identity: CertificateIdentity) {
+      return useSefin(binding, sealed, (pfx, passphrase) => runWorker<NfeServiceStatus>({
+        pfx, passphrase, roots, intermediates, cnpj: identity.cnpj,
+        nfeStatus: { fingerprint: identity.fingerprint },
+      }, 30_000));
+    },
     lookupProductionNote,
     withProductionTransport,
   };

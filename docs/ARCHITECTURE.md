@@ -34,6 +34,12 @@ O comando administrativo pode designar um vínculo `OWNER` como proprietário da
 
 ## Cadastros
 
+### Preparação de NF-e em Santa Catarina
+
+O módulo `fiscal/nfe-status.ts` consulta exclusivamente o status do serviço de NF-e 4.00 na homologação SVRS para SC. Usa o A1 do tenant no worker do cofre, com versão conferida, papel OWNER, HTTPS, auditoria e limite de uma consulta por três minutos. Disponibilidade do serviço não equivale a credenciamento do contribuinte.
+
+`NfeHomologationDocument` mantém NF-e de produtos isoladas de NFS-e, cobrança e estoque. A preparação serializa a numeração por empresa com advisory lock transacional, usa chave estrangeira composta do cliente e vincula a idempotência ao input validado. XML de saída normal, modelo 55, SC e tpAmb=2 é assinado no worker e validado com os XSDs oficiais PL 010h v1.03. O transporte só contém serviços fixos de homologação SVRS e lote síncrono. A reivindicação persistida precede o primeiro POST; tentativas ambíguas só podem ser consultadas, nunca reenviadas automaticamente. O protocolo é validado contra chave, ambiente e digest antes de salvar o XML processado. Downloads respeitam o mesmo tenant e o DANFE não autorizado é uma prévia explícita. A tela carrega sob demanda e o envio vem desabilitado. Consulte [NFE-SC-HOMOLOGATION.md](NFE-SC-HOMOLOGATION.md) para limites fiscais e pendência de homologação externa.
+
 Consultas e mutações de clientes e serviços filtram pela organização da sessão e excluem registros arquivados. Um serviço pode estar inativo no catálogo e continuar disponível para consulta. A rota da organização atual usa o mesmo contexto. O cabeçalho `X-FiscalFlow-Context` funciona como uma asserção adicional no painel e protege abas com uma organização desatualizada. O servidor deriva o escopo exclusivamente da sessão.
 
 ### Acompanhamento de boletos

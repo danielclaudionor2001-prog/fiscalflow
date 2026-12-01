@@ -10,7 +10,8 @@ import type { CelcoinSandbox } from "../billing/celcoin-sandbox.ts";
 import { createAsaasConnectionRouter, createAsaasWebhookRouter } from "../billing/asaas.ts";
 import type { AsaasGateway } from "../billing/asaas-vault.ts";
 import { createReceivingAccountRouter } from "../billing/receiving-account.ts";
-import type { CertificateVault, HomologationTransportProvider } from "../fiscal/certificate-vault.ts";
+import type { CertificateVault, HomologationTransportProvider, NfeTransportProvider } from "../fiscal/certificate-vault.ts";
+import { createNfeRouter } from "../fiscal/nfe-router.ts";
 import { createCertificatesRouter, type ProductionLookupConfig } from "../fiscal/certificates-router.ts";
 import { asyncRoute, handleApiError, parseInput, protectBrowserRequests, RequestError } from "../http.ts";
 import { createInvoiceHistoryRouter } from "../invoices/customer-history.ts";
@@ -69,6 +70,7 @@ export function createRegistrationsRouter(
     productionIssuance?: ProductionIssuanceConfig;
     publicCnpjLookup?: PublicCnpjLookup;
     asaas?: AsaasGateway;
+    nfeHomologation?: NfeTransportProvider;
   } = {},
 ) {
   const { alternateWebOrigin, homologation, productionIssuance } = options;
@@ -206,6 +208,7 @@ export function createRegistrationsRouter(
   router.use("/team", createTeamRouter(prisma, cookieName));
   const allowLoopback = !secureCookie && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(webOrigin).hostname);
   router.use("/certificates", createCertificatesRouter(prisma, cookieName, allowLoopback, vault, options.productionLookup));
+  router.use("/nfe-homologation", createNfeRouter(prisma, cookieName, allowLoopback, vault, options.nfeHomologation));
   router.use("/commercial", createCommercialCatalogRouter(prisma, cookieName));
   router.use("/commercial/orders", createOrdersRouter(prisma, cookieName));
   router.use("/quote-express", createQuoteExpressRouter(prisma));
