@@ -27,6 +27,42 @@ const contextSelect = {
 } satisfies Prisma.InvoiceScheduleSelect;
 type Context = Prisma.InvoiceScheduleGetPayload<{ select: typeof contextSelect }>;
 const periodAt = (now: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(now).slice(0, 7);
+const futurePeriod = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+function nextMonthPeriod(now = new Date()) {
+  const [year, month] = periodAt(now).split("-").map(Number);
+  return new Date(Date.UTC(year, month, 1, 11)).toISOString().slice(0, 7);
+}
+
+async function automaticBatchPreview(db: Prisma.TransactionClient, organizationId: string, userId: string, available: boolean, period: string) {
+  // This endpoint may only schedule a future month. It never creates invoices or queue entries.
+  if (period <= periodAt(new Date())) throw new RequestError(400, "automatic-future-period-required");
+  const nextRunAt = new Date(period + "-01T11:00:00Z");
+  const plans = await db.invoiceSchedule.findMany({ where: { organizationId, kind: "MENSALIDADE" }, select: contextSelect, orderBy: { id: "asc" }, take: 201 });
+  if (plans.length > 200) throw new RequestError(409, "monthly-batch-limit");
+  const cert = await db.fiscalCertificate.findUnique({ where: { organizationId }, select: { version: true, validFrom: true, validUntil: true } });
+  let commonReason: string | undefined;
+  if (!available) commonReason = "automatic-engine-unavailable";
+  else if (await readProductionAccess(db, organizationId) !== "company") commonReason = "automatic-company-release-required";
+  else if (!certificateIsCurrent(cert)) commonReason = "valid-certificate-required";
+  else if (cert!.validUntil <= nextRunAt) commonReason = "automatic-certificate-renewal-required";
+  const items = [];
+  for (const base of plans) {
+    let preview: Awaited<ReturnType<typeof fiscalContext>> | undefined, reason = commonReason;
+    if (!reason) try { preview = await fiscalContext(db, organizationId, base.id, period); }
+    catch (error) { if (!(error instanceof RequestError || error instanceof FiscalError)) throw error; reason = error.code; }
+    const enabled = base.automaticProduction && base.automaticAuthorizedBy === userId && base.automaticSourceHash === preview?.hash && base.nextRunAt?.getTime() === nextRunAt.getTime();
+    items.push({ id: base.id, customerName: base.customer.name, contractName: base.contractName, amount: base.amount.toFixed(2),
+      serviceDescription: base.previousMonthDescription && !hasMonthlyReference(base.serviceDescription) ? base.serviceDescription : scheduleDescription(base, period),
+      status: reason ? "CHECK_REQUIRED" : enabled ? "ENABLED" : "READY", reason, sourceHash: preview?.hash, version: base.updatedAt,
+      fiscalData: preview?.fiscal, previousMonthDescription: base.previousMonthDescription });
+  }
+  items.sort((a, b) => (a.contractName || a.customerName).localeCompare(b.contractName || b.customerName, "pt-BR") || a.id.localeCompare(b.id));
+  const ready = items.filter(item => item.status === "READY");
+  const total = ready.reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0)).toFixed(2);
+  const reviewHash = createHash("sha256").update(JSON.stringify({ purpose: "FUTURE_AUTOMATION", organizationId, userId, period, certificate: cert?.version, items })).digest("hex");
+  return { period, competence: period + "-01", nextRunAt, total, count: ready.length, reviewHash, items,
+    blocked: items.filter(item => item.status === "CHECK_REQUIRED").length, enabled: items.filter(item => item.status === "ENABLED").length };
+}
 
 async function monthlyBatchPreview(db: Prisma.TransactionClient, organizationId: string, userId: string, available: boolean) {
   const period = periodAt(new Date());
@@ -120,6 +156,36 @@ export function createAutomaticSchedulesRouter(prisma: PrismaClient, cookieName:
   const router = express.Router();
   const owner = authorize(prisma, cookieName, "OWNER");
   const limit = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false, message: { code: "rate-limited" } });
+  router.get("/monthly-automatic-batch", owner, limit, asyncRoute(async (req, res) => {
+    const { period = nextMonthPeriod() } = parseInput(z.strictObject({ period: futurePeriod.optional() }), req.query);
+    const { organizationId, actorUserId } = tenantActor(res);
+    res.json(await prisma.$transaction(tx => automaticBatchPreview(tx, organizationId, actorUserId, Boolean(vault && config), period), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 }));
+  }));
+  router.post("/monthly-automatic-batch", owner, limit, express.json({ limit: "1kb" }), asyncRoute(async (req, res) => {
+    const input = parseInput(z.strictObject({ period: futurePeriod, reviewHash: z.string().regex(/^[a-f0-9]{64}$/), confirmAutomaticProduction: z.literal(true) }), req.body);
+    const actor = tenantActor(res), { organizationId, actorUserId } = actor;
+    const saved = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`;
+      await requireActiveOrganization(tx, organizationId); await requireOwner(tx, organizationId, actorUserId);
+      const preview = await automaticBatchPreview(tx, organizationId, actorUserId, Boolean(vault && config), input.period);
+      if (preview.reviewHash !== input.reviewHash) throw new RequestError(409, "monthly-batch-changed");
+      const ready = preview.items.filter(item => item.status === "READY");
+      if (!ready.length) throw new RequestError(409, "monthly-batch-empty");
+      for (const item of ready) {
+        await tx.$queryRaw`SELECT "id" FROM "InvoiceSchedule" WHERE "organizationId" = ${organizationId} AND "id" = ${item.id} FOR UPDATE`;
+        const current = await tx.invoiceSchedule.findUniqueOrThrow({ where: { organizationId, id: item.id }, select: contextSelect });
+        await lockDraftReferences(tx, organizationId, current);
+        const fresh = await fiscalContext(tx, organizationId, item.id, preview.period);
+        if (current.updatedAt.getTime() !== item.version.getTime() || fresh.hash !== item.sourceHash) throw new RequestError(409, "monthly-batch-changed");
+        await tx.invoiceSchedule.update({ where: { organizationId, id: item.id }, data: { automaticProduction: true,
+          automaticAuthorizedBy: actorUserId, automaticAuthorizedAt: new Date(), automaticFiscalData: fresh.fiscal,
+          automaticSourceHash: fresh.hash, dayOfMonth: 1, nextRunAt: preview.nextRunAt, pauseReason: null } });
+        await recordRegistration(tx, actor, "INVOICE_SCHEDULE", item.id, "UPDATED");
+      }
+      return { period: preview.period, nextRunAt: preview.nextRunAt, activated: ready.length, total: preview.total, blocked: preview.blocked, invoicesCreated: 0 };
+    }, { timeout: 30000 });
+    res.json(saved);
+  }));
   router.get("/monthly-production-batch", owner, limit, asyncRoute(async (_req, res) => {
     const { organizationId, actorUserId } = tenantActor(res);
     res.json(await prisma.$transaction(tx => monthlyBatchPreview(tx, organizationId, actorUserId, Boolean(vault && config)), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 }));

@@ -2770,6 +2770,59 @@ test("one-time monthly batch reviews only this tenant and period, queues each co
     assert.equal(schedule.nextRunAt, null); assert.equal(schedule.automaticProduction, false); assert.equal(schedule.pauseReason, null);
     assert.equal(await prisma.invoice.count({ where: { organizationId: a.id, idempotencyKey: "monthly:" + id + ":" + period } }), 1);
   }
+  // A separate explicit consent activates future months without creating invoices, even on day 1 before 08:00.
+  const futurePath = "/schedules/monthly-automatic-batch";
+  const [year, month] = period.split("-").map(Number);
+  const futurePeriod = new Date(Date.UTC(year, month, 1, 11)).toISOString().slice(0, 7);
+  const nextRunAt = futurePeriod + "-01T11:00:00.000Z";
+  const initialInvoices = await prisma.invoice.count({ where: { organizationId: a.id } });
+  const initialRuns = await prisma.automaticInvoiceRun.count({ where: { organizationId: a.id } });
+  assert.equal((await request(futurePath + "?period=" + period, "GET", owner)).status, 400);
+  assert.equal((await request(futurePath + "?period=2027-13", "GET", owner)).status, 400);
+  assert.equal((await request(futurePath, "GET", writer)).status, 403);
+  assert.equal((await body(await request(futurePath, "GET", other), 200)).items.length, 0);
+  let future = await body(await request(futurePath, "GET", owner), 200);
+  assert.equal(future.period, futurePeriod); assert.equal(future.count, 4); assert.equal(future.total, "41.00");
+  assert.equal(future.blocked, 1); assert.equal(future.nextRunAt, nextRunAt);
+  assert.equal(future.items.find((row: { id: string }) => row.id === first.id).serviceDescription,
+    scheduleDescription({ serviceDescription: maintenanceDescription, previousMonthDescription: true }, futurePeriod));
+  const futureConsent = { period: futurePeriod, reviewHash: future.reviewHash, confirmAutomaticProduction: true };
+  assert.equal((await request(futurePath, "POST", owner, { ...futureConsent, confirmAutomaticProduction: false })).status, 400);
+  assert.equal((await request(futurePath, "POST", owner, { ...futureConsent, organizationId: b.id })).status, 400);
+  assert.equal((await request(futurePath, "POST", other, futureConsent)).status, 409);
+  assert.equal((await request(futurePath, "POST", writer, futureConsent)).status, 403);
+  assert.equal((await request(futurePath, "POST", owner, { ...futureConsent, reviewHash: preview.reviewHash })).status, 409, "Current emission consent cannot authorize future automation.");
+  await prisma.invoiceSchedule.update({ where: { id: duplicate.id }, data: { contractName: "Contrato alterado" } });
+  assert.equal((await request(futurePath, "POST", owner, futureConsent)).status, 409);
+  const savedCert = await prisma.fiscalCertificate.findUniqueOrThrow({ where: { organizationId: a.id } });
+  await prisma.fiscalCertificate.update({ where: { organizationId: a.id }, data: { validUntil: new Date(new Date(nextRunAt).getTime() - 1) } });
+  const expiredBeforeStart = await body(await request(futurePath, "GET", owner), 200);
+  assert.equal(expiredBeforeStart.count, 0);
+  assert.ok(expiredBeforeStart.items.every((row: { reason: string }) => row.reason === "automatic-certificate-renewal-required"));
+  await prisma.fiscalCertificate.update({ where: { organizationId: a.id }, data: { validUntil: savedCert.validUntil } });
+  future = await body(await request(futurePath, "GET", owner), 200);
+  const futureResults = await Promise.all([request(futurePath, "POST", owner, { ...futureConsent, reviewHash: future.reviewHash }), request(futurePath, "POST", owner, { ...futureConsent, reviewHash: future.reviewHash })]);
+  assert.deepEqual(futureResults.map(result => result.status).sort(), [200, 409]);
+  const activated = await futureResults.find(result => result.status === 200)!.json();
+  assert.equal(activated.activated, 4); assert.equal(activated.invoicesCreated, 0); assert.equal(activated.nextRunAt, nextRunAt);
+  const active = await body(await request(futurePath, "GET", owner), 200);
+  assert.equal(active.enabled, 4); assert.equal(active.count, 0);
+  for (const id of [first.id, second.id, changed.id, duplicate.id]) {
+    const schedule = await prisma.invoiceSchedule.findUniqueOrThrow({ where: { id } });
+    assert.equal(schedule.automaticProduction, true); assert.equal(schedule.nextRunAt!.toISOString(), nextRunAt); assert.equal(schedule.dayOfMonth, 1);
+    assert.equal(schedule.previousMonthDescription, true); assert.equal(schedule.automaticAuthorizedBy, shared.id);
+  }
+  await runDueDraftSchedules(prisma);
+  assert.equal(await prisma.invoice.count({ where: { organizationId: a.id } }), initialInvoices);
+  assert.equal(await prisma.automaticInvoiceRun.count({ where: { organizationId: a.id } }), initialRuns);
+  assert.equal(posted, 2, "Activating future months must not sign or send any note now.");
+  // Advance only the isolated scheduler to the reviewed future date, preserving prior-month runs.
+  await Promise.all([runDueDraftSchedules(prisma, new Date(nextRunAt)), runDueDraftSchedules(prisma, new Date(nextRunAt))]);
+  const futureRuns = await prisma.automaticInvoiceRun.findMany({ where: { organizationId: a.id, period: futurePeriod }, include: { invoice: true } });
+  assert.equal(futureRuns.length, 4); assert.equal(await prisma.invoice.count({ where: { organizationId: a.id } }), initialInvoices + 4);
+  assert.ok(futureRuns.every(run => !run.oneTime && run.status === "QUEUED" && run.nextAttemptAt.toISOString() === nextRunAt));
+  assert.ok(futureRuns.every(run => run.invoice.kind === "MENSALIDADE" && run.invoice.serviceDescription === scheduleDescription({ serviceDescription: maintenanceDescription, previousMonthDescription: true }, futurePeriod)));
+  assert.equal(posted, 2);
   const revoked = await monthly("Autorização revogada");
   const beforeRevoke = await body(await request(path, "GET", owner), 200);
   assert.equal(beforeRevoke.count, 1);
@@ -2855,7 +2908,7 @@ test("automatic monthly production requires scoped consent, waits for the future
   assert.equal((await request(path, "PUT", other, approval)).status, 404);
   assert.equal((await request(path, "PUT", writer, approval)).status, 403);
   const certificate = await prisma.fiscalCertificate.findUniqueOrThrow({ where: { organizationId: a.id } });
-  await prisma.fiscalCertificate.update({ where: { organizationId: a.id }, data: { validUntil: new Date(Date.now() + 3600_000) } });
+  await prisma.fiscalCertificate.update({ where: { organizationId: a.id }, data: { validUntil: new Date((Date.now() + new Date(preview.nextRunAt).getTime()) / 2) } });
   assert.equal((await request(path, "PUT", owner, approval)).status, 409);
   await prisma.fiscalCertificate.update({ where: { organizationId: a.id }, data: { validUntil: certificate.validUntil } });
   const enabled = await request(path, "PUT", owner, approval); assert.equal(enabled.status, 200, await enabled.clone().text());

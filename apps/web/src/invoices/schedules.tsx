@@ -5,6 +5,7 @@ import { CatalogPicker, type CatalogOption } from "./catalog-picker";
 import { invoiceKindLabels, monthlyKinds, type MonthlyKind } from "./kinds";
 import { AutomaticSchedulePanel, automaticMessages } from "./automatic-schedules";
 import { MonthlyBatchPanel } from "./monthly-batch";
+import { FutureMonthlyBatchPanel } from "./future-monthly-batch";
 import { Icon } from "../ui";
 import { MonthlyDescriptionOption } from "./monthly-description";
 import "./schedules.css";
@@ -138,7 +139,7 @@ export function InvoiceSchedulesPage({ organizationId, endSession, role }: PageA
   const [listing, setListing] = useState<Listing>();
   const [editing, setEditing] = useState<Schedule>();
   const [automatic, setAutomatic] = useState<string>();
-  const [batch, setBatch] = useState(false);
+  const [batch, setBatch] = useState<false | "current" | "future">(false);
   const [page, setPage] = useState(1);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
@@ -176,7 +177,7 @@ export function InvoiceSchedulesPage({ organizationId, endSession, role }: PageA
           <h2>Seu mês organizado.<br />Cada cliente no controle.</h2>
           <p>Reúna contratos, confira os valores e acompanhe suas programações em um só lugar.</p>
           <a className="button" href="#notas-fiscais?nova=mensal"><Icon name="plus" /> Nova programação mensal</a>
-          {role === "OWNER" && <button type="button" className="button-secondary" onClick={() => { setEditing(undefined); setAutomatic(undefined); setBatch(true); }}>Emitir mensalidades deste mês</button>}
+          {role === "OWNER" && <><button type="button" className="button-secondary" onClick={() => { setEditing(undefined); setAutomatic(undefined); setBatch("current"); }}>Emitir mensalidades deste mês</button><button type="button" className="button-secondary" onClick={() => { setEditing(undefined); setAutomatic(undefined); setBatch("future"); }}>Ativar mensalidades a partir do próximo mês</button></>}
         </div>
         <div className="schedules-hero-calendar" aria-hidden="true">
           <span>Planejamento recorrente</span><strong>01</strong><span>Um novo mês, tudo organizado</span>
@@ -191,7 +192,8 @@ export function InvoiceSchedulesPage({ organizationId, endSession, role }: PageA
       </section>
       {notice && <p className="registry-notice" role="status">{notice}</p>}
       {(automatic || editing || batch) && <div ref={editorRef} className="schedules-editor">
-      {batch && <MonthlyBatchPanel request={request} close={() => setBatch(false)} saved={() => setVersion((value) => value + 1)} />}
+      {batch === "current" && <MonthlyBatchPanel request={request} close={() => setBatch(false)} saved={() => setVersion((value) => value + 1)} />}
+      {batch === "future" && <FutureMonthlyBatchPanel request={request} close={() => setBatch(false)} saved={() => setVersion((value) => value + 1)} />}
       {automatic && <AutomaticSchedulePanel key={automatic} id={automatic} request={request} close={() => setAutomatic(undefined)} saved={() => {
         setAutomatic(undefined); setVersion((current) => current + 1); setNotice("Configuração de emissão automática salva. Nenhuma nota foi enviada agora.");
       }} />}
