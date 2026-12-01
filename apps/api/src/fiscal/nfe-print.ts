@@ -50,7 +50,7 @@ export function readNfePrint(xml: Buffer) {
   } finally { doc.dispose(); }
 }
 
-export async function danfeHomologationPdf(xml: Buffer) {
+export async function danfeHomologationPdf(xml: Buffer, cancelled = false) {
   const data = readNfePrint(xml);
   const barcode = await bwipjs.toBuffer({ bcid: "code128", text: data.key, scale: 3, height: 12, includetext: false, paddingwidth: 10 });
   const doc = new PDFDocument({ size: "A4", margin: 14, bufferPages: true, autoFirstPage: false,
@@ -88,7 +88,7 @@ export async function danfeHomologationPdf(xml: Buffer) {
     text("CHAVE DE ACESSO", 307, y + 41, 269, 6, true);
     text(data.key.match(/.{1,4}/g)!.join(" "), 307, y + 52, 269, 8, true);
     text("SEM VALOR FISCAL · AMBIENTE DE HOMOLOGAÇÃO", 307, y + 67, 269, 7, true);
-    text(data.protocol ? `Protocolo: ${data.protocol}` : "PRÉVIA · NÃO AUTORIZADA", 307, y + 80, 269, 7, true);
+    text(cancelled ? "CANCELADA EM HOMOLOGAÇÃO" : data.protocol ? `Protocolo: ${data.protocol}` : "PRÉVIA · NÃO AUTORIZADA", 307, y + 80, 269, 7, true);
     y += 97;
   }
   function room(height: number) { if (y + height > bottom) page(); }
@@ -157,7 +157,7 @@ export async function danfeHomologationPdf(xml: Buffer) {
   for (let i = 0; i < range.count; i++) {
     doc.switchToPage(i);
     doc.save().fillColor("#C5C5C5").opacity(0.18).font("Helvetica-Bold").fontSize(30).rotate(-34, { origin: [120, 530] })
-      .text("HOMOLOGAÇÃO · SEM VALOR FISCAL", 63, 502, { width: 550, lineBreak: false }).restore();
+      .text(cancelled ? "CANCELADA · HOMOLOGAÇÃO" : "HOMOLOGAÇÃO · SEM VALOR FISCAL", 63, 502, { width: 550, lineBreak: false }).restore();
     doc.fillColor("#333333").font("Helvetica").fontSize(6).text(`Fiscal Floow · DANFE de testes · SEM VALOR FISCAL · Folha ${i + 1}/${range.count}`, left, 816, { width, align: "right", lineBreak: false });
   }
   doc.end(); return result;

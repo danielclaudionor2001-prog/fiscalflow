@@ -8,6 +8,8 @@ Todas as empresas encontram **Nota de serviço (NFS-e)** e **Nota de produto (NF
 
 A área **Fiscal → NF-e de produtos · testes** prepara NF-e 55 de Santa Catarina, assina no cofre A1, confere o resultado da SEFAZ e gera XML e DANFE em PDF. O formulário inicial é para vendas internas simples de Simples/MEI em 2026; outras operações usam importação de XML revisado. O envio vem desligado (`NFE_HOMOLOGATION_ENABLED=false`) e o módulo não emite em produção. A homologação externa com a empresa emitente ainda está pendente. Consulte o [escopo e passo a passo](docs/NFE-SC-HOMOLOGATION.md).
 
+**Preparação da empresa**, na área de produtos, confere cadastro e validade do A1 sem contatar a SEFAZ; credenciamento e enquadramento em PAF-NFC-e permanecem não verificados. O catálogo preenche produtos compatíveis com o formulário simplificado; perfis tributários fora do escopo exigem XML revisado, sem descartar IBS/CBS ou inventar alíquotas. A revisão mostra os tributos presentes no XML. **Eventos de homologação** prepara, assina e acompanha cancelamento, CC-e e inutilização de números de teste, com XML, auditoria e proteção contra repetição. O mesmo bloqueio de envio protege notas e eventos; produção permanece indisponível.
+
 ## Guia do cliente
 
 O [Guia do Cliente do Fiscal Floow (PDF)](docs/Guia-do-Cliente-Fiscal-Floow.pdf) explica o primeiro acesso e as rotinas do painel com capturas da empresa de demonstração.

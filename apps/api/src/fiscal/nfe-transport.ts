@@ -2,14 +2,18 @@ import https from "node:https";
 import { XmlElement } from "libxml2-wasm";
 import type { CertificateIdentity, HomologationCredential } from "./certificate.ts";
 import { nfeError, nfeKeyPattern, nfeNamespace, nfeNs, openNfeXml, validateNfeSchema, validateSignedNfe, xmlValue } from "./nfe-xml.ts";
+import { validateNfeActionSchema, validateSignedNfeAction, type NfeActionKind } from "./nfe-actions.ts";
 
-export type NfeOperation = { kind: "lookup"; key: string } | { kind: "authorize"; xml: Uint8Array; lot: string };
-export type NfeReply = { code: string; reason: string; protocolXml?: string };
+export type NfeOperation = { kind: "lookup"; key: string } | { kind: "authorize"; xml: Uint8Array; lot: string } |
+  { kind: "event"; actionKind: NfeActionKind; xml: Uint8Array } | { kind: "void"; actionKind: NfeActionKind; xml: Uint8Array };
+export type NfeReply = { code: string; reason: string; protocolXml?: string; actionXml?: string; events?: string[] };
 export type NfeTransport = { identity: CertificateIdentity; request(operation: NfeOperation): Promise<NfeReply> };
 const hostname = "nfe-homologacao.svrs.rs.gov.br";
 const services = {
   authorize: { path: "/ws/NfeAutorizacao/NFeAutorizacao4.asmx", ws: "NFeAutorizacao4", method: "nfeAutorizacaoLote", root: "retEnviNFe" },
   lookup: { path: "/ws/NfeConsulta/NfeConsulta4.asmx", ws: "NFeConsultaProtocolo4", method: "nfeConsultaNF", root: "retConsSitNFe" },
+  event: { path: "/ws/recepcaoevento/recepcaoevento4.asmx", ws: "NFeRecepcaoEvento4", method: "nfeRecepcaoEvento", root: "retEnvEvento" },
+  void: { path: "/ws/nfeinutilizacao/nfeinutilizacao4.asmx", ws: "NFeInutilizacao4", method: "nfeInutilizacaoNF", root: "retInutNFe" },
 } as const;
 const soapNs = "http://www.w3.org/2003/05/soap-envelope";
 
@@ -24,6 +28,16 @@ export function parseNfeReply(xml: Buffer, kind: NfeOperation["kind"]): NfeReply
         Number(doc.eval(`count(${base})`, ns)) !== 1) throw nfeError("invalid-nfe-response");
     const root = doc.get(base, ns);
     if (!(root instanceof XmlElement)) throw nfeError("invalid-nfe-response");
+    if (kind === "event" || kind === "void") {
+      const replyBase = kind === "void" ? base + "/n:infInut" : base;
+      const v = (field: string) => { if (Number(doc.eval(`count(${replyBase}/n:${field})`, ns)) !== 1) throw nfeError("invalid-nfe-action-response"); return String(doc.eval(`string(${replyBase}/n:${field})`, ns)); };
+      const code = v("cStat"), reason = v("xMotivo");
+      if (v("tpAmb") !== "2" || !/^\d{3,4}$/.test(code) || !reason.trim() || reason.length > 255 || /[\u0000-\u001f]/.test(reason)) throw nfeError("invalid-nfe-action-response");
+      if (kind === "void") return { code, reason, actionXml: root.canonicalizeToString() };
+      if (doc.find(base + "/n:retEvento", ns).length > 1) throw nfeError("invalid-nfe-action-response");
+      const event = doc.get(base + "/n:retEvento", ns);
+      return { code, reason, ...(event instanceof XmlElement && { actionXml: event.canonicalizeToString() }) };
+    }
     for (const field of ["tpAmb", "cStat", "xMotivo"]) {
       if (Number(doc.eval(`count(${base}/n:${field})`, ns)) !== 1 || Number(doc.eval(`count(${base}/n:${field}/*)`, ns))) throw nfeError("invalid-nfe-response");
     }
@@ -36,7 +50,9 @@ export function parseNfeReply(xml: Buffer, kind: NfeOperation["kind"]): NfeReply
     }
     if (Number(doc.eval(`count(${base}/n:protNFe)`, ns)) > 1 || Number(doc.eval("count(//n:protNFe)", ns)) > 1) throw nfeError("invalid-nfe-response");
     const protocol = doc.get(base + "/n:protNFe", ns);
-    return { code, reason, ...(protocol instanceof XmlElement && { protocolXml: protocol.canonicalizeToString() }) };
+    const events = doc.find(base + "/n:procEventoNFe", ns);
+    if (events.length > 100) throw nfeError("invalid-nfe-response");
+    return { code, reason, ...(protocol instanceof XmlElement && { protocolXml: protocol.canonicalizeToString() }), ...(events.length && { events: events.map((event) => event.canonicalizeToString()) }) };
   } finally { doc.dispose(); }
 }
 
@@ -48,6 +64,12 @@ export function nfeHomologationTransport(credential: HomologationCredential): Nf
     if (operation.kind === "lookup") {
       if (!nfeKeyPattern.test(operation.key) || operation.key.slice(6, 20) !== credential.cnpj) throw nfeError("certificate-holder-mismatch");
       payload = `<consSitNFe xmlns="${nfeNamespace}" versao="4.00"><tpAmb>2</tpAmb><xServ>CONSULTAR</xServ><chNFe>${operation.key}</chNFe></consSitNFe>`;
+    } else if (operation.kind === "event" || operation.kind === "void") {
+      const xml = Buffer.from(operation.xml), info = validateSignedNfeAction(xml, operation.actionKind);
+      if (info.cnpj !== credential.cnpj || info.fingerprint !== credential.fingerprint || (operation.kind === "void") !== (operation.actionKind === "VOID")) throw nfeError("certificate-holder-mismatch");
+      payload = operation.kind === "void" ? xml.toString().replace(/^\s*<\?xml[^?]*\?>/, "") :
+        `<envEvento xmlns="${nfeNamespace}" versao="1.00"><idLote>1</idLote>${xml.toString().replace(/^\s*<\?xml[^?]*\?>/, "")}</envEvento>`;
+      validateNfeActionSchema(Buffer.from(payload), operation.actionKind, operation.kind === "void" ? "inutNFe" : "envEvento");
     } else {
       const xml = Buffer.from(operation.xml), info = validateSignedNfe(xml);
       if (info.cnpj !== credential.cnpj || info.fingerprint !== credential.fingerprint || !/^[1-9]\d{0,14}$/.test(operation.lot)) throw nfeError("certificate-holder-mismatch");

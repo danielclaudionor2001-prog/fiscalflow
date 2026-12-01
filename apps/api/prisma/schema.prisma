@@ -31,6 +31,7 @@ enum RegistrationEntity {
   INVOICE_SCHEDULE
   FISCAL_CERTIFICATE
   NFE_HOMOLOGATION_DOCUMENT
+  NFE_HOMOLOGATION_ACTION
   PREPARED_DPS
   PRODUCTION_DPS
   RECEIVING_ACCOUNT
@@ -179,6 +180,7 @@ model Organization {
   services                Service[]
   invoices                Invoice[]
   nfeHomologationDocuments NfeHomologationDocument[]
+  nfeHomologationActions NfeHomologationAction[]
   invoiceSchedules        InvoiceSchedule[]
   automaticInvoiceRuns    AutomaticInvoiceRun[]
   fiscalCertificate       FiscalCertificate?
@@ -406,6 +408,7 @@ model NfeHomologationDocument {
   authorizedAt       DateTime?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
+  actions            NfeHomologationAction[]
   organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   customer           Customer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, map: "NfeHomologationDocument_customer_fkey")
 
@@ -414,6 +417,42 @@ model NfeHomologationDocument {
   @@unique([organizationId, series, number])
   @@unique([organizationId, accessKey])
   @@index([organizationId, createdAt])
+}
+
+model NfeHomologationAction {
+  id String @id @default(cuid())
+  organizationId String
+  documentId String?
+  environment String @default("HOMOLOGATION")
+  kind String
+  identifier String
+  idempotencyKey String
+  inputHash String
+  series Int
+  year Int
+  first Int
+  last Int
+  sequence Int
+  status String @default("DRAFT")
+  unsignedXml String
+  signedXml String?
+  processedXml String?
+  certificateVersion String?
+  certificateFingerprint String?
+  protocol String?
+  responseCode String?
+  responseReason String?
+  attemptedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  document NfeHomologationDocument? @relation(fields: [organizationId, documentId], references: [organizationId, id], onDelete: Restrict, map: "NfeHomologationAction_document_fkey")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, idempotencyKey])
+  @@unique([organizationId, identifier])
+  @@index([organizationId, createdAt])
+  @@index([organizationId, series, kind, first, last])
 }
 
 model InvoiceSchedule {

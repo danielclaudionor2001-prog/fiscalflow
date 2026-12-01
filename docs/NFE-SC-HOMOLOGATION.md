@@ -20,7 +20,25 @@ Para outro regime, período, operação ou grupo tributário, a tela permite **i
 
 O DANFE é A4 retrato, tem chave com Code 128, identificação do emitente/destinatário, CRT, totais, produtos, informações adicionais, paginação e marca de **homologação / sem valor fiscal**. Adota o bloco de totais IBS/CBS/IS e detalhes por item da NT 2026.010; alíquotas efetivas são impressas quando há redução, e os campos ausentes não recebem valores inventados. O campo ainda reservado ao regime de apuração IBS/CBS permanece em branco. Sem protocolo validado, a impressão é identificada como **PRÉVIA NÃO AUTORIZADA**. O PDF é gerado localmente a partir do XML persistido, sem serviço externo de conversão. A dependência `bwip-js` gera o código de barras sem acesso à rede.
 
-Produção, cancelamento, inutilização, contingência, NF-e de entrada/devolução/complementar, DANFE paisagem e NFC-e modelo 65/PAF-NFC-e não fazem parte deste módulo. O suporte a um grupo no XSD não equivale à validação de todas as suas regras de negócio; cada operação deve ser homologada com os dados fiscais reais confirmados.
+Produção, contingência, NF-e de entrada/devolução/complementar, DANFE paisagem e NFC-e modelo 65/PAF-NFC-e não fazem parte deste módulo. Cancelamento, CC-e e inutilização estão disponíveis exclusivamente para homologação, conforme a seção abaixo. O suporte a um grupo no XSD não equivale à validação de todas as suas regras de negócio; cada operação deve ser homologada com os dados fiscais reais confirmados.
+
+## Preparação da empresa e eventos de teste
+
+O painel **Preparação da empresa** usa somente dados do tenant e metadados do A1 para mostrar CNPJ, UF/município, endereço/CEP, IE, regime, cofre e validade. Não consulta credenciamento, não expõe credenciais e mantém `productionEnabled=false`, `accreditation=NOT_VERIFIED` e `pafNfce=NOT_VERIFIED`. Cadastro local completo e status 107 do serviço não comprovam habilitação do contribuinte. O proprietário pode preparar documentos antes de cadastrar o A1; assinatura e transmissão continuam exigindo o certificado vigente.
+
+O catálogo sugere código, nome, unidade, valor, NCM, CFOP e CSOSN compatíveis com o formulário simplificado. Não estima origem, PIS/COFINS ou alíquotas. Um produto com parâmetros fora desse escopo exige **Importar XML**, preservando a tributação revisada. A conferência mostra CRT, ICMS, ST, CST/classificação do IBS/CBS, totais IBS/CBS/IS e total líquido quando presentes no XML. Campos ausentes aparecem como ausentes, não como imposto zero. O formulário não calcula tributos de regime normal, ST ou RTC e continua restrito a 2026; outros casos usam XML revisado e assinatura/validação oficial.
+
+**Eventos de homologação** permite ao proprietário preparar e assinar:
+
+- Cancelamento de NF-e já autorizada em homologação, com justificativa e protocolo original.
+- CC-e da mesma NF-e, com confirmação dos limites legais, texto integral e sequência de 1 a 20. Não altera XML autorizado nem calcula tributos.
+- Inutilização de uma faixa de até 10.000 números de teste, sem documentos ou reservas sobrepostos. A reserva ocorre na preparação e não é reutilizada por criação ou importação de NF-e. A numeração é separada da produção.
+
+As ações persistem em `NfeHomologationAction`, com ambiente restrito no banco, vínculo composto com documento/organização, identificador único e auditoria. Todas as mutações exigem OWNER, HTTPS, organização ativa e, nas operações com A1, certificado atual. A revisão e o download de XML são permitidos aos papéis de consulta. A assinatura ocorre no worker, validando XSD genérico atual e detalhe específico de evento, e não transmite nada.
+
+O mesmo `NFE_HOMOLOGATION_ENABLED=false` bloqueia o envio e as consultas remotas de documentos e eventos. Quando autorizado futuramente, o botão exige confirmação exclusiva do evento. Uma reserva durável precede qualquer primeiro POST. Eventos ambíguos só são recuperados por consulta da chave, comparando conteúdo original, chave, tipo, sequência, ambiente e protocolo. Inutilização ambígua fica pendente de conferência no portal da SEFAZ: não existe recuperação automática implementada nem reenvio. A aceitação depende da SEFAZ, inclusive prazos e regras do cancelamento. Cancelamento confirmado marca o documento como `CANCELLED` e o DANFE como cancelado em homologação; preserva XML/protocolo originais e o XML processado do evento.
+
+Antes de produção, a contabilidade deve confirmar IE/credenciamento e o enquadramento em PAF-NFC-e. A [Portaria SEF 048/2010](https://legislacao.sef.sc.gov.br/html/portarias/2010/port_10_048.htm) diferencia testes com IE ativa do acesso à produção e orienta consulta/solicitação pelo SAT. O [RICMS/SC, Anexo 11, art. 94, § 8º e art. 95-B](https://legislacao.sef.sc.gov.br/html/regulamentos/icms/ricms_01_11.htm) exige atenção ao PAF-NFC-e quando aplicável. Este módulo não substitui esse enquadramento nem implementa/declara homologação de PAF. A empresa de CNPJ 46.869.845/0001-19 ainda depende de cadastro/A1 acessíveis e do teste externo; o desenvolvimento não cadastra dados fiscais por suposição e não ativa produção.
 
 ## Segurança, estados e prevenção de duplicidade
 
@@ -45,7 +63,7 @@ Produção, cancelamento, inutilização, contingência, NF-e de entrada/devolu�
 ## Dados necessários para concluir o teste da empresa
 
 1. Acesso autorizado à empresa no Fiscal Floow e A1 vigente do próprio CNPJ, cadastrado pelo campo seguro.
-2. Cadastro confirmado: município, UF, endereço, inscrição municipal, regime tributário e, para NF-e, inscrição estadual e credenciamento de homologação em SC. Não inferir regime apenas do nome empresarial.
+2. Cadastro confirmado: município, UF, endereço, inscrição municipal, regime tributário e, para o escopo atual da NF-e, inscrição estadual ativa. Conferir credenciamento de produção e enquadramento PAF-NFC-e com a contabilidade; não tratar inscrição ou A1 como prova de habilitação. Não inferir regime apenas do nome empresarial.
 3. Para serviços: confirmar o emissor aplicável à empresa (SEFIN Nacional ou integração municipal), código nacional/complemento municipal/NBS quando exigidos, tributação e retenções. A consulta do portal e a existência de A1 não bastam para comprovar a autorização via API.
 4. Para mercadorias: definir produto e operação de teste, NCM, CFOP, origem, CST/CSOSN, unidades, quantidades, valores e tributação aplicável, inclusive RTC quando exigida pelo leiaute vigente. Confirmar os dados fiscais com o responsável da empresa/contabilidade; não copiar o serviço ou tributação de outro tenant.
 5. Testar a conexão e o ciclo de autorização acima com o A1 correto. Conferir o DANFE contra o XML e as regras da operação antes de considerar a homologação concluída. Não habilitar produção nesta tarefa.

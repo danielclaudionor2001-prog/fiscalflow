@@ -5,6 +5,7 @@ import { FiscalError } from "./errors.ts";
 import { checkNfeScService } from "./nfe-status.ts";
 import { nfeHomologationTransport, type NfeOperation } from "./nfe-transport.ts";
 import { signNfe } from "./nfe-xml.ts";
+import { signNfeAction, type NfeActionKind } from "./nfe-actions.ts";
 import { summarizeSefinProductionNote } from "./sefin.ts";
 import { getSefinProductionNote, sefinProductionTransport, sefinTransport, type SefinTransport } from "./sefin-transport.ts";
 
@@ -18,6 +19,7 @@ export type CertificateTask = {
   environment?: DpsEnvironment;
   nfeStatus?: { fingerprint: string };
   nfeSign?: { xml: Uint8Array };
+  nfeActionSign?: { xml: Uint8Array; kind: NfeActionKind };
   nfeRequest?: { fingerprint: string; operation: NfeOperation };
   sefin?: { fingerprint: string } & (
     | { kind: "homologation"; operation: Parameters<SefinTransport["request"]> }
@@ -29,7 +31,11 @@ export type CertificateTask = {
 const task = workerData as CertificateTask;
 const pfx = Buffer.from(task.pfx.buffer, task.pfx.byteOffset, task.pfx.byteLength);
 try {
-  if (task.nfeSign) {
+  if (task.nfeActionSign) {
+    const key = loadTrustedA1(pfx, task.passphrase, task.roots, task.cnpj, task.intermediates);
+    pfx.fill(0);
+    parentPort?.postMessage({ result: signNfeAction(Buffer.from(task.nfeActionSign.xml), task.nfeActionSign.kind, key) });
+  } else if (task.nfeSign) {
     const key = loadTrustedA1(pfx, task.passphrase, task.roots, task.cnpj, task.intermediates);
     pfx.fill(0);
     parentPort?.postMessage({ result: signNfe(Buffer.from(task.nfeSign.xml), key) });

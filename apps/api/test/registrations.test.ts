@@ -15,6 +15,7 @@ import { createCertificateVault, type CertificateVault, type HomologationTranspo
 import { nfeInput, nfeParty, fixtureNfeProtocol } from "./nfe-fixture.ts";
 import { validateSignedNfe } from "../src/fiscal/nfe-xml.ts";
 import { createNfeDraft } from "../src/fiscal/nfe-draft.ts";
+import { fixtureActionReply } from "./nfe-actions-fixture.ts";
 import type { ProductionLookupConfig } from "../src/fiscal/certificates-router.ts";
 import { validateDps } from "../src/fiscal/documents.ts";
 import type { PublicCnpjLookup } from "../src/invoices/cnpj-lookup.ts";
@@ -73,6 +74,7 @@ async function setup(
         prisma.supplier.deleteMany({ where: scope }),
         prisma.automaticInvoiceRun.deleteMany({ where: scope }),
         prisma.preparedDps.deleteMany({ where: scope }),
+        prisma.nfeHomologationAction.deleteMany({ where: scope }),
         prisma.nfeHomologationDocument.deleteMany({ where: scope }),
         prisma.dpsFiscalTemplate.deleteMany({ where: scope }),
         prisma.serviceDpsFiscalTemplate.deleteMany({ where: scope }),
@@ -1342,6 +1344,84 @@ async function setupNfe(t: TestContext, provider: NfeTransportProvider | false) 
   const input = { ...nfeInput, idempotencyKey: randomUUID(), customerId: customer.id };
   return { ...ctx, owner, other, writer, customer, input, authority, vault };
 }
+
+test("NF-e homologation events preserve tenant boundaries, signatures, ranges, audit and cancelled DANFE without real documents", async (t) => {
+  let authorized = false, sent = 0;
+  const provider: NfeTransportProvider = async (_binding, _sealed, identity, use) => use({ identity, async request(op) {
+    if (op.kind === "lookup") return { code: authorized ? "100" : "217", reason: "Fixture local" };
+    if (op.kind === "authorize") { authorized = true; const info = validateSignedNfe(Buffer.from(op.xml)); return { code: "104", reason: "Fixture local", protocolXml: fixtureNfeProtocol(info.key, info.digest) }; }
+    sent++; return { code: op.kind === "void" ? "102" : "128", reason: "Fixture local", actionXml: fixtureActionReply(Buffer.from(op.xml), op.actionKind) };
+  } });
+  const { a, b, owner, other, writer, input, request, prisma } = await setupNfe(t, provider);
+  const docs = "/nfe-homologation/documents", actions = "/nfe-homologation/actions";
+  const draft = await (await request(docs, "POST", owner, input)).json();
+  const signed = await (await request(`${docs}/${draft.id}/sign`, "POST", owner, {}, { "If-Match": `"${draft.updatedAt}"` })).json();
+  const note = await (await request(`${docs}/${draft.id}/submit`, "POST", owner, { confirmHomologation: true }, { "If-Match": `"${signed.updatedAt}"` })).json();
+  assert.equal(note.status, "AUTHORIZED");
+  const cceInput = { kind: "CCE", idempotencyKey: randomUUID(), documentId: note.id, explanation: "Correcao ficticia das informacoes adicionais para homologacao", confirmLegalLimits: true };
+  assert.equal((await request(actions, "POST", writer, cceInput)).status, 403);
+  const prepareResponse = await request(actions, "POST", owner, cceInput); assert.equal(prepareResponse.status, 201, await prepareResponse.clone().text());
+  const cce = await prepareResponse.json();
+  assert.equal((await (await request(actions, "POST", owner, cceInput)).json()).id, cce.id);
+  for (const path of [`${actions}/${cce.id}`, `${actions}/${cce.id}/xml`]) assert.equal((await request(path, "GET", other)).status, 404);
+  assert.equal((await request(`${actions}/${cce.id}/sign`, "POST", other, {}, { "If-Match": `"${cce.updatedAt}"` })).status, 404);
+  assert.equal((await (await request(`${actions}/${cce.id}`, "GET", owner)).json()).explanation, cceInput.explanation);
+  const signAndSubmit = async (row: { id: string; updatedAt: string }) => {
+    const signResponse = await request(`${actions}/${row.id}/sign`, "POST", owner, {}, { "If-Match": `"${row.updatedAt}"` }); assert.equal(signResponse.status, 200, await signResponse.clone().text());
+    const signed = await signResponse.json();
+    const sentResponse = await request(`${actions}/${row.id}/submit`, "POST", owner, { confirmHomologation: true }, { "If-Match": `"${signed.updatedAt}"` }); assert.equal(sentResponse.status, 200, await sentResponse.clone().text());
+    const result = await sentResponse.json(); assert.equal(result.status, "REGISTERED"); return result;
+  };
+  const registered = await signAndSubmit(cce);
+  assert.equal((await request(`${actions}/${cce.id}/submit`, "POST", owner, { confirmHomologation: true }, { "If-Match": `"${registered.updatedAt}"` })).status, 200); assert.equal(sent, 1);
+  const cancel = await (await request(actions, "POST", owner, { kind: "CANCEL", idempotencyKey: randomUUID(), documentId: note.id, explanation: "Cancelamento ficticio para homologacao" })).json();
+  await signAndSubmit(cancel);
+  assert.equal((await (await request(`${docs}/${note.id}`, "GET", owner)).json()).status, "CANCELLED");
+  assert.equal((await request(`${docs}/${note.id}/pdf`, "GET", owner)).status, 200);
+  const reserved = await (await request(actions, "POST", owner, { kind: "VOID", idempotencyKey: randomUUID(), year: 2026, series: 2, first: 20, last: 22, explanation: "Faixa ficticia reservada para homologacao" })).json();
+  await signAndSubmit(reserved);
+  const next = await (await request(docs, "POST", owner, { ...input, idempotencyKey: randomUUID(), series: 2 })).json(); assert.equal(next.number, 23);
+  await assert.rejects(prisma.nfeHomologationAction.update({ where: { id: cce.id }, data: { environment: "PRODUCTION" } }));
+  await assert.rejects(prisma.nfeHomologationAction.update({ where: { id: cce.id }, data: { organizationId: b.id } }));
+  assert.equal(sent, 3);
+  assert.equal(await prisma.invoice.count({ where: { organizationId: a.id } }), 0); assert.equal(await prisma.boleto.count({ where: { organizationId: a.id } }), 0); assert.equal(await prisma.stockMovement.count({ where: { organizationId: a.id } }), 0);
+  assert.ok(await prisma.registrationAuditEvent.count({ where: { organizationId: a.id, entity: "NFE_HOMOLOGATION_ACTION" } }) >= 9);
+});
+
+test("NF-e action preparation and signing work with sends disabled, with readiness showing no accreditation claim", async (t) => {
+  const { owner, other, request, a, prisma } = await setupNfe(t, false);
+  const cfg = await (await request("/nfe-homologation/config", "GET", owner)).json(); assert.equal(cfg.transmissionEnabled, false); assert.equal(cfg.readiness.localReady, true); assert.equal(cfg.readiness.productionEnabled, false); assert.equal(cfg.readiness.accreditation, "NOT_VERIFIED");
+  const foreign = await (await request("/nfe-homologation/config", "GET", other)).json(); assert.equal(foreign.readiness.localReady, false); assert.equal(foreign.companySupported, false);
+  const actions = "/nfe-homologation/actions";
+  const response = await request(actions, "POST", owner, { kind: "VOID", idempotencyKey: randomUUID(), year: 2026, series: 3, first: 30, last: 32, explanation: "Faixa ficticia para teste sem transmissao" }); assert.equal(response.status, 201, await response.clone().text());
+  const row = await response.json(), signResponse = await request(`${actions}/${row.id}/sign`, "POST", owner, {}, { "If-Match": `"${row.updatedAt}"` }); assert.equal(signResponse.status, 200, await signResponse.clone().text());
+  const signed = await signResponse.json(); assert.equal(signed.status, "SIGNED");
+  for (const operation of ["submit", "reconcile"]) { const blocked = await request(`${actions}/${row.id}/${operation}`, "POST", owner, operation === "submit" ? { confirmHomologation: true } : {}, { "If-Match": `"${signed.updatedAt}"` }); assert.equal(blocked.status, 409); assert.equal((await blocked.json()).code, "nfe-homologation-disabled"); }
+  assert.equal((await request(`${actions}/${row.id}/xml`, "GET", owner)).status, 200);
+  assert.equal(await prisma.nfeHomologationAction.count({ where: { organizationId: a.id, attemptedAt: { not: null } } }), 0);
+});
+
+test("NF-e concurrent event submissions persist one attempt and a matching lookup recovers it without another POST", async (t) => {
+  let authorized = false, visible = false, sent = 0, event = "";
+  const provider: NfeTransportProvider = async (_binding, _sealed, identity, use) => use({ identity, async request(op) {
+    if (op.kind === "lookup") return { code: authorized ? "100" : "217", reason: "Fixture local", ...(visible && { events: [event] }) };
+    if (op.kind === "authorize") { authorized = true; const info = validateSignedNfe(Buffer.from(op.xml)); return { code: "104", reason: "Fixture local", protocolXml: fixtureNfeProtocol(info.key, info.digest) }; }
+    sent++; event = `<procEventoNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">${Buffer.from(op.xml)}${fixtureActionReply(Buffer.from(op.xml), op.actionKind)}</procEventoNFe>`;
+    throw new Error("Synthetic event timeout after possible receipt");
+  } });
+  const { owner, input, request, a, prisma } = await setupNfe(t, provider), docs = "/nfe-homologation/documents", actions = "/nfe-homologation/actions";
+  const draft = await (await request(docs, "POST", owner, input)).json();
+  const signed = await (await request(`${docs}/${draft.id}/sign`, "POST", owner, {}, { "If-Match": `"${draft.updatedAt}"` })).json();
+  const note = await (await request(`${docs}/${draft.id}/submit`, "POST", owner, { confirmHomologation: true }, { "If-Match": `"${signed.updatedAt}"` })).json();
+  const row = await (await request(actions, "POST", owner, { kind: "CCE", idempotencyKey: randomUUID(), documentId: note.id, explanation: "Texto completo de correcao ficticia para homologacao", confirmLegalLimits: true })).json();
+  const signedAction = await (await request(`${actions}/${row.id}/sign`, "POST", owner, {}, { "If-Match": `"${row.updatedAt}"` })).json();
+  const submit = () => request(`${actions}/${row.id}/submit`, "POST", owner, { confirmHomologation: true }, { "If-Match": `"${signedAction.updatedAt}"` });
+  const replies = await Promise.all([submit(), submit()]); assert.ok(replies.every((reply) => [200, 409].includes(reply.status))); assert.equal(sent, 1);
+  const current = await (await request(`${actions}/${row.id}`, "GET", owner)).json(); visible = true;
+  const recovered = await request(`${actions}/${row.id}/reconcile`, "POST", owner, {}, { "If-Match": `"${current.updatedAt}"` }); assert.equal(recovered.status, 200, await recovered.clone().text());
+  assert.equal((await recovered.json()).status, "REGISTERED"); assert.equal(sent, 1);
+  assert.equal(await prisma.nfeHomologationAction.count({ where: { organizationId: a.id, attemptedAt: { not: null } } }), 1);
+});
 
 test("NF-e homologation preparation, signature, protocol and PDF are tenant isolated and do not create real notes or charges", async (t) => {
   let authorizations = 0;
@@ -2690,9 +2770,14 @@ test("automatic monthly production requires scoped consent, waits for the future
   assert.equal(posted, 0, "Enabling or reviewing automation must never send a note immediately.");
   assert.equal(await prisma.automaticInvoiceRun.count({ where: { organizationId: a.id } }), 0);
   const consent = await prisma.invoiceSchedule.findUniqueOrThrow({ where: { organizationId: a.id, id: plan.id } });
+  // Advance only the isolated scheduler clock: this test must also pass before 08:00 on the first day.
   const due = new Date(period + "-01T11:00:00Z");
+  async function queueDue() {
+    await runDueDraftSchedules(prisma, due);
+    await prisma.automaticInvoiceRun.updateMany({ where: { organizationId: a.id, status: "QUEUED" }, data: { nextAttemptAt: new Date(0) } });
+  }
   await prisma.invoiceSchedule.update({ where: { id: plan.id, organizationId: a.id }, data: { nextRunAt: due, automaticAuthorizedAt: new Date(due.getTime() - 86400_000) } });
-  await Promise.all([runDueDraftSchedules(prisma), runDueDraftSchedules(prisma)]);
+  await Promise.all([queueDue(), queueDue()]);
   assert.equal(await prisma.automaticInvoiceRun.count({ where: { organizationId: a.id } }), 1);
   await Promise.all([runAutomaticInvoices(prisma, vault, config), runAutomaticInvoices(prisma, vault, config)]);
   let run = await prisma.automaticInvoiceRun.findFirstOrThrow({ where: { organizationId: a.id, scheduleId: plan.id } });
@@ -2720,7 +2805,7 @@ test("automatic monthly production requires scoped consent, waits for the future
   await prisma.invoiceSchedule.update({ where: { id: plan.id }, data: { automaticProduction: true,
     automaticAuthorizedBy: consent.automaticAuthorizedBy, automaticAuthorizedAt: consent.automaticAuthorizedAt,
     automaticFiscalData: consent.automaticFiscalData!, automaticSourceHash: consent.automaticSourceHash, nextRunAt: due } });
-  await runDueDraftSchedules(prisma); await runAutomaticInvoices(prisma, vault, config);
+  await queueDue(); await runAutomaticInvoices(prisma, vault, config);
   assert.equal(await prisma.automaticInvoiceRun.count({ where: { organizationId: a.id, scheduleId: plan.id } }), 1); assert.equal(posted, 1);
   // A second customer uses the reviewed service defaults, but a subsequent municipal-code edit pauses sending.
   const secondCustomer = await prisma.customer.create({ data: { organizationId: a.id, name: "Segundo cliente automático", federalTaxId: "11144477735" } });
@@ -2729,7 +2814,7 @@ test("automatic monthly production requires scoped consent, waits for the future
   assert.equal((await request(secondPath, "PUT", owner, { enabled: true, version: secondPreview.version, confirmAutomaticProduction: true })).status, 200);
   await prisma.invoiceSchedule.update({ where: { id: second.id }, data: { nextRunAt: due } });
   await prisma.service.update({ where: { id: service.id }, data: { municipalServiceCode: "008" } });
-  await runDueDraftSchedules(prisma); await runAutomaticInvoices(prisma, vault, config);
+  await queueDue(); await runAutomaticInvoices(prisma, vault, config);
   const blocked = await prisma.automaticInvoiceRun.findFirstOrThrow({ where: { organizationId: a.id, scheduleId: second.id } });
   assert.equal(blocked.status, "BLOCKED"); assert.equal(posted, 1);
   assert.equal((await prisma.invoiceSchedule.findUniqueOrThrow({ where: { id: second.id } })).nextRunAt, null);
@@ -2752,7 +2837,7 @@ test("automatic monthly production requires scoped consent, waits for the future
   assert.equal((await request(thirdPath, "PUT", owner, { enabled: true, version: thirdPreview.version, confirmAutomaticProduction: true })).status, 200);
   await prisma.invoiceSchedule.update({ where: { id: third.id }, data: { nextRunAt: due } });
   await prisma.membership.update({ where: { userId_organizationId: { userId: shared.id, organizationId: a.id } }, data: { role: "ADMIN" } });
-  await runDueDraftSchedules(prisma); await runAutomaticInvoices(prisma, vault, config);
+  await queueDue(); await runAutomaticInvoices(prisma, vault, config);
   const revoked = await prisma.automaticInvoiceRun.findFirstOrThrow({ where: { organizationId: a.id, scheduleId: third.id } });
   assert.equal(revoked.status, "BLOCKED"); assert.equal(revoked.errorCode, "automatic-owner-required"); assert.equal(posted, 1);
 });

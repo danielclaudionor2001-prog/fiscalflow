@@ -9,6 +9,7 @@ import type { ProductionNoteSummary } from "./sefin.ts";
 import type { NfeServiceStatus } from "./nfe-status.ts";
 import type { NfeReply, NfeTransport } from "./nfe-transport.ts";
 import type { signNfe } from "./nfe-xml.ts";
+import type { signNfeAction, NfeActionKind } from "./nfe-actions.ts";
 import type { SefinResponse, SefinTransport } from "./sefin-transport.ts";
 
 const nonceBytes = 12;
@@ -200,6 +201,11 @@ export function createCertificateVault(keyValue: string, rootBundle: string, int
     },
     withHomologationTransport,
     withNfeHomologationTransport,
+    signNfeAction(binding: Binding, sealed: Uint8Array, cnpj: string, xml: Buffer, kind: NfeActionKind) {
+      return useSefin(binding, sealed, (pfx, passphrase) => runWorker<ReturnType<typeof signNfeAction>>({
+        pfx, passphrase, roots, intermediates, cnpj, nfeActionSign: { xml, kind },
+      }, 15_000));
+    },
     signNfe(binding: Binding, sealed: Uint8Array, cnpj: string, xml: Buffer) {
       return useSefin(binding, sealed, (pfx, passphrase) => runWorker<ReturnType<typeof signNfe>>({
         pfx, passphrase, roots, intermediates, cnpj, nfeSign: { xml },

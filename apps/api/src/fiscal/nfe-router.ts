@@ -13,6 +13,8 @@ import { FiscalError } from "./errors.ts";
 import { processNfeHomologation, type NfeOutcome } from "./nfe-homologation.ts";
 import { danfeHomologationPdf, readNfePrint } from "./nfe-print.ts";
 import { nfeInfo, nfeNs, openNfeXml, xmlValue } from "./nfe-xml.ts";
+import { nfeReadiness } from "./nfe-readiness.ts";
+import { createNfeActionsRouter } from "./nfe-actions-router.ts";
 
 const importInput = z.strictObject({ idempotencyKey: z.uuid(), customerId: recordId, xml: z.string().min(1).max(1024 * 1024), taxesReviewed: z.literal(true) });
 const expectedVersion = z.string().regex(/^"[^"]+"$/).transform((s) => s.slice(1, -1)).pipe(z.iso.datetime());
@@ -48,11 +50,16 @@ export function createNfeRouter(prisma: PrismaClient, cookie: string, allowLoopb
     next();
   };
   const json = express.json({ limit: "2mb", inflate: false });
+  router.use("/actions", createNfeActionsRouter(prisma, cookie, allowLoopback, vault, transport));
   router.get("/config", read, asyncRoute(async (_req, res) => {
     const { organizationId } = tenantActor(res);
-    const org = await prisma.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { state: true, cityIbgeCode: true } });
+    const [org, certificate] = await Promise.all([
+      prisma.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { cnpj: true, state: true, cityIbgeCode: true, cityName: true,
+        taxRegime: true, stateRegistration: true, street: true, addressNumber: true, neighborhood: true, zipCode: true } }),
+      prisma.fiscalCertificate.findUnique({ where: { organizationId }, select: { validFrom: true, validUntil: true } }),
+    ]);
     res.json({ preparationEnabled: Boolean(vault), transmissionEnabled: Boolean(transport), environment: "HOMOLOGATION", state: "SC",
-      companySupported: org.state === "SC" && Boolean(org.cityIbgeCode?.startsWith("42")) });
+      companySupported: org.state === "SC" && Boolean(org.cityIbgeCode?.startsWith("42")), readiness: nfeReadiness(org, certificate, Boolean(vault)) });
   }));
   router.get("/documents", read, asyncRoute(async (req, res) => {
     const { page, limit } = parseInput(pagination, req.query), { organizationId } = tenantActor(res);
@@ -94,7 +101,8 @@ export function createNfeRouter(prisma: PrismaClient, cookie: string, allowLoopb
         if ("xml" in input) xml = Buffer.from(input.xml);
         else {
           const latest = await tx.nfeHomologationDocument.findFirst({ where: { organizationId, series: input.series }, orderBy: { number: "desc" }, select: { number: true } });
-          const number = (latest?.number ?? 0) + 1;
+          const range = await tx.nfeHomologationAction.aggregate({ where: { organizationId, kind: "VOID", series: input.series }, _max: { last: true } });
+          const number = Math.max(latest?.number ?? 0, range._max.last ?? 0) + 1;
           if (number > 999999999) throw new RequestError(409, "nfe-number-exhausted");
           const issuer: NfeParty & { taxRegime: string | null } = { ...org, document: cnpj, name: org.legalName };
           xml = createNfeDraft(input, issuer, { ...customer, document: customer.federalTaxId }, number).xml;
@@ -105,6 +113,7 @@ export function createNfeRouter(prisma: PrismaClient, cookie: string, allowLoopb
           info = nfeInfo(doc);
           if (doc.find("//ds:Signature", nfeNs).length) throw new RequestError(422, "nfe-already-signed");
           if (info.cnpj !== cnpj) throw new RequestError(422, "certificate-holder-mismatch");
+          if (await tx.nfeHomologationAction.count({ where: { organizationId, kind: "VOID", series: info.series, first: { lte: info.number }, last: { gte: info.number } } })) throw new RequestError(409, "nfe-range-reserved");
           const recipient = xmlValue(doc, "/n:NFe/n:infNFe/n:dest/n:CNPJ") || xmlValue(doc, "/n:NFe/n:infNFe/n:dest/n:CPF");
           if (recipient !== customer.federalTaxId.replace(/[./-]/g, "")) throw new RequestError(422, "nfe-recipient-mismatch");
         } finally { doc.dispose(); }
@@ -155,7 +164,7 @@ export function createNfeRouter(prisma: PrismaClient, cookie: string, allowLoopb
     const row = await prisma.nfeHomologationDocument.findUnique({ where: { organizationId_id: { organizationId, id } } });
     if (!row) throw new RequestError(404, "not-found");
     if (!row.signedXml || row.updatedAt.toISOString() !== expected) throw new RequestError(409, "nfe-changed");
-    if (["AUTHORIZED", "REJECTED"].includes(row.status)) { res.json(await prisma.nfeHomologationDocument.findUniqueOrThrow({ where: { organizationId_id: { organizationId, id } }, select: fields })); return; }
+    if (["AUTHORIZED", "REJECTED", "CANCELLED"].includes(row.status)) { res.json(await prisma.nfeHomologationDocument.findUniqueOrThrow({ where: { organizationId_id: { organizationId, id } }, select: fields })); return; }
     const cert = await currentCertificate(prisma, organizationId), cnpj = row.accessKey.slice(6, 20);
     const issuer = await prisma.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { cnpj: true, state: true } });
     if (issuer.cnpj?.replace(/[./-]/g, "") !== cnpj || issuer.state !== "SC") throw new RequestError(409, "nfe-issuer-changed");
@@ -178,7 +187,7 @@ export function createNfeRouter(prisma: PrismaClient, cookie: string, allowLoopb
     const saved = await prisma.$transaction(async (tx) => {
       await owner(tx, actor);
       const current = await tx.nfeHomologationDocument.findUniqueOrThrow({ where: { organizationId_id: { organizationId, id } } });
-      if (!["AUTHORIZED", "REJECTED"].includes(current.status)) {
+      if (!["AUTHORIZED", "REJECTED", "CANCELLED"].includes(current.status)) {
         const data = result.state === "AUTHORIZED" ? { status: "AUTHORIZED", processedXml: result.processedXml, protocol: result.protocol, authorizedAt: result.authorizedAt,
           responseCode: result.code, responseReason: result.reason } : { status: result.state === "INDETERMINATE" && !current.attemptedAt ? current.status : result.state,
           responseCode: result.code ?? null, responseReason: result.reason ?? "Não foi possível confirmar o resultado. Consulte antes de qualquer nova tentativa." };
@@ -196,10 +205,10 @@ export function createNfeRouter(prisma: PrismaClient, cookie: string, allowLoopb
     if (!row) throw new RequestError(404, "not-found");
     const xml = Buffer.from(row.processedXml ?? row.signedXml ?? row.unsignedXml);
     res.set("Cache-Control", "no-store");
-    const suffix = row.status === "AUTHORIZED" ? "homologacao" : "previa-nao-autorizada";
+    const suffix = row.status === "CANCELLED" ? "cancelada-homologacao" : row.status === "AUTHORIZED" ? "homologacao" : "previa-nao-autorizada";
     res.attachment(`NF-e-${row.series}-${row.number}-${suffix}.${file}`);
     if (file === "xml") res.type("application/xml").send(xml);
-    else res.type("application/pdf").send(await danfeHomologationPdf(xml));
+    else res.type("application/pdf").send(await danfeHomologationPdf(xml, row.status === "CANCELLED"));
   }));
   router.use(((error: unknown, _req: express.Request, _res: express.Response, next: express.NextFunction) => {
     next(error instanceof FiscalError ? new RequestError(422, error.code) : error);
