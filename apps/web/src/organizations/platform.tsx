@@ -4,6 +4,8 @@ import { errorMessage, jsonMutation, RegistrationError, useRegistrationRequest, 
 import { DocumentInput } from "../formatted-inputs";
 import { formatDocument, normalizeDocument } from "../format";
 
+import { NfeCompanyRelease } from "./nfe-release";
+
 type Company = {
   id: string;
   legalName: string;
@@ -58,6 +60,7 @@ export function PlatformPage({ organizationId, endSession }: PageAccess) {
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const [listing, setListing] = useState<CompanyList>();
+  const [nfeCompany, setNfeCompany] = useState<Pick<Company, "id" | "legalName">>();
   const [creating, setCreating] = useState(false);
   const [confirming, setConfirming] = useState<Company>();
   const [issuanceChange, setIssuanceChange] = useState<{ company: Company; enabled: boolean }>();
@@ -212,9 +215,11 @@ export function PlatformPage({ organizationId, endSession }: PageAccess) {
           <button className="button-secondary" type="button" disabled={busy} onClick={() => setIssuanceChange(undefined)}>Cancelar</button>
         </div>
       </form>}
+      {nfeCompany && <NfeCompanyRelease key={nfeCompany.id} access={{ organizationId, endSession }} company={nfeCompany} close={() => setNfeCompany(undefined)} />}
       <div className="registry-card">
         <div className="registry-heading">
           <h2>Empresas assinantes</h2>
+          <button type="button" className="button-secondary" disabled={busy} onClick={() => setNfeCompany({ id: organizationId, legalName: "Minha empresa" })}>NF-e da minha empresa</button>
           <button disabled={creating || busy || Boolean(issuanceChange)} onClick={() => { setCreating(true); setError(""); }}>Nova empresa</button>
         </div>
         {!listing && !error && <p role="status">Carregando empresas…</p>}
@@ -233,6 +238,7 @@ export function PlatformPage({ organizationId, endSession }: PageAccess) {
                   ? "Aguardando ativação" : "Ativo"}</td>
                 <td role="cell" data-label="Emissão de NFS-e">{issuanceStatus(company)}</td>
                 <td role="cell" className="cell-wide"><div className="record-actions">
+                  {company.cnpj && <button type="button" className="button-secondary" disabled={busy} onClick={() => setNfeCompany(company)}>NF-e de produtos</button>}
                   <a href={"#assinaturas?empresa=" + encodeURIComponent(company.id)}>Cobranças</a>
                   {company.cnpj && company.issuance.mode !== "company" && <button type="button" className="button-secondary"
                     disabled={busy || Boolean(issuanceChange || confirming || creating || company.accessSuspendedAt || company.accessInvitation) ||

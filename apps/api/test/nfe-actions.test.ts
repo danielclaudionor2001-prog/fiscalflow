@@ -10,9 +10,50 @@ import { createNfeAction, nfeActionInfo, nfeActionInput, nfeActionResult, proces
 import { nfeReadiness } from "../src/fiscal/nfe-readiness.ts";
 import { nfeFixture, nfeParty } from "./nfe-fixture.ts";
 import { fixtureActionReply } from "./nfe-actions-fixture.ts";
+import { createNfeDraft } from "../src/fiscal/nfe-draft.ts";
+import { nfeInput } from "./nfe-fixture.ts";
+import { nfeTransport } from "../src/fiscal/nfe-transport.ts";
 const fixture = nfeFixture(), now = new Date("2026-12-01T13:00:00Z");
 const input = (kind: NfeActionKind) => nfeActionInput.parse({ kind, idempotencyKey: randomUUID(), explanation: "Teste local de evento de homologacao", ...(kind === "VOID" ? { year: 2026, series: 2, first: 10, last: 12 } : { documentId: "local", ...(kind === "CCE" && { confirmLegalLimits: true }) }) });
 const create = (kind: NfeActionKind) => signNfeAction(createNfeAction(input(kind), fixture.key.cnpj, { accessKey: fixture.signed.key, protocol: "142260000000001" }, kind === "VOID" ? 0 : 1, now), kind, fixture.key);
+
+test("São Paulo cancellation, CC-e and voiding bind UF 35 and use only SEFAZ-SP event services", async t => {
+  const sp = { ...nfeParty, state: "SP", cityIbgeCode: "3550308", cityName: "São Paulo", zipCode: "01001000" };
+  const note = createNfeDraft(nfeInput, sp, sp, 1, "2026-12-01T10:00:00-03:00", "12345678");
+  const credential = loadHomologationCredential(fixture.issued.pfx, fixture.issued.password);
+  let current: Buffer, currentKind: NfeActionKind = "CANCEL", environment: "HOMOLOGATION" | "PRODUCTION" = "HOMOLOGATION";
+  t.mock.method(https, "request", (options, callback) => {
+    assert.equal(options.hostname, environment === "HOMOLOGATION" ? "homologacao.nfe.fazenda.sp.gov.br" : "nfe.fazenda.sp.gov.br");
+    assert.equal(options.path, currentKind === "VOID" ? "/ws/nfeinutilizacao4.asmx" : "/ws/nferecepcaoevento4.asmx");
+    const req = new EventEmitter(); Object.assign(req, { end(body: string) {
+      assert.match(body, /<(?:cUF|cOrgao)>35<\//);
+      const tpAmb = environment === "PRODUCTION" ? "1" : "2", ws = currentKind === "VOID" ? "NFeInutilizacao4" : "NFeRecepcaoEvento4";
+      const result = fixtureActionReply(current, currentKind).replaceAll("<tpAmb>2", `<tpAmb>${tpAmb}`).replaceAll("<cOrgao>42", "<cOrgao>35").replaceAll("<cUF>42", "<cUF>35");
+      const payload = currentKind === "VOID" ? result : `<retEnvEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><idLote>1</idLote><tpAmb>${tpAmb}</tpAmb><verAplic>SP-fixture</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Lote processado</xMotivo>${result}</retEnvEvento>`;
+      const res = Readable.from([Buffer.from(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><nfeResultMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/${ws}">${payload}</nfeResultMsg></s:Body></s:Envelope>`)]);
+      Object.assign(res, { statusCode: 200, headers: { "content-type": "application/soap+xml" } }); callback(res);
+    } }); return req;
+  });
+  for (const env of ["HOMOLOGATION", "PRODUCTION"] as const) for (const kind of ["CANCEL", "CCE", "VOID"] as const) {
+    environment = env; currentKind = kind;
+    const signed = signNfeAction(createNfeAction(input(kind), fixture.key.cnpj, { accessKey: note.key, protocol: "135260000000001" }, kind === "VOID" ? 0 : 1, now, env, "SP"), kind, fixture.key, env);
+    current = signed.xml; assert.equal(validateSignedNfeAction(current, kind, env).state, "SP");
+    const reply = await nfeTransport(credential, env, "SP").request({ kind: kind === "VOID" ? "void" : "event", actionKind: kind, xml: current });
+    assert.equal(nfeActionResult(current, kind, reply.actionXml!, env).state, "REGISTERED");
+  }
+});
+
+test("production cancellation, CC-e and voiding preserve their environment through signature and official processed-event XSD", () => {
+  for (const kind of ["CANCEL", "CCE", "VOID"] as const) {
+    const unsigned = createNfeAction(input(kind), fixture.key.cnpj, { accessKey: fixture.signed.key, protocol: "142260000000001" }, kind === "VOID" ? 0 : 1, now, "PRODUCTION");
+    const signed = signNfeAction(unsigned, kind, fixture.key, "PRODUCTION");
+    assert.equal(validateSignedNfeAction(signed.xml, kind, "PRODUCTION").cnpj, fixture.key.cnpj);
+    assert.throws(() => validateSignedNfeAction(signed.xml, kind), { code: "nfe-homologation-only" });
+    const reply = fixtureActionReply(signed.xml, kind).replace("<tpAmb>2", "<tpAmb>1");
+    assert.equal(nfeActionResult(signed.xml, kind, reply, "PRODUCTION").state, "REGISTERED");
+    assert.throws(() => nfeActionResult(signed.xml, kind, fixtureActionReply(signed.xml, kind), "PRODUCTION"), { code: "invalid-nfe-action-response" });
+  }
+});
 test("SC homologation action signatures and official schemas bind cancellation, CC-e and voiding to their issuer", () => {
   for (const kind of ["CANCEL", "CCE", "VOID"] as const) {
     const signed = create(kind), info = validateSignedNfeAction(signed.xml, kind);

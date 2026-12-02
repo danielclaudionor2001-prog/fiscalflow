@@ -71,9 +71,11 @@ export function createRegistrationsRouter(
     publicCnpjLookup?: PublicCnpjLookup;
     asaas?: AsaasGateway;
     nfeHomologation?: NfeTransportProvider;
+    nfeProduction?: NfeTransportProvider;
   } = {},
 ) {
   const { alternateWebOrigin, homologation, productionIssuance } = options;
+  const allowLoopback = !secureCookie && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(webOrigin).hostname);
   const router = express.Router();
   const cookieName = sessionCookieName(secureCookie);
   const read = authorize(prisma, cookieName);
@@ -87,7 +89,7 @@ export function createRegistrationsRouter(
   router.use("/platform/receiving-account/asaas", createAsaasConnectionRouter(prisma, cookieName, "SUBSCRIPTION", options.asaas));
   router.use("/platform/receiving-account", createReceivingAccountRouter(prisma, cookieName, "SUBSCRIPTION"));
   router.use("/platform/companies/:companyId/boletos", createBoletoRouter(prisma, cookieName, "SUBSCRIPTION", celcoin, options.asaas));
-  router.use("/platform", createPlatformRouter(prisma, cookieName, productionIssuance?.cnpjs));
+  router.use("/platform", createPlatformRouter(prisma, cookieName, productionIssuance?.cnpjs, { allowLoopback, vaultEnabled: Boolean(vault) }));
   router.use("/receiving-account", createReceivingAccountRouter(prisma, cookieName, "SERVICE"));
   router.use("/boletos", createBoletoRouter(prisma, cookieName, "SERVICE", celcoin, options.asaas));
   router.use("/organizations/current/branding", createBrandingRouter(prisma, cookieName));
@@ -206,8 +208,8 @@ export function createRegistrationsRouter(
   router.use("/schedules", createAutomaticSchedulesRouter(prisma, cookieName, vault, productionIssuance));
   router.use("/schedules", createInvoiceSchedulesRouter(prisma, cookieName));
   router.use("/team", createTeamRouter(prisma, cookieName));
-  const allowLoopback = !secureCookie && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(webOrigin).hostname);
   router.use("/certificates", createCertificatesRouter(prisma, cookieName, allowLoopback, vault, options.productionLookup));
+  router.use("/nfe-production", createNfeRouter(prisma, cookieName, allowLoopback, vault, options.nfeProduction, "PRODUCTION"));
   router.use("/nfe-homologation", createNfeRouter(prisma, cookieName, allowLoopback, vault, options.nfeHomologation));
   router.use("/commercial", createCommercialCatalogRouter(prisma, cookieName));
   router.use("/commercial/orders", createOrdersRouter(prisma, cookieName));

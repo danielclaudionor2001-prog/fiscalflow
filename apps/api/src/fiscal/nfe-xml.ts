@@ -4,9 +4,13 @@ import { ParseOption, XmlBufferInputProvider, XmlDocument, XmlElement, XsdValida
 import { SignedXml } from "xml-crypto";
 import { FiscalError } from "./errors.ts";
 
+import { nfeTpAmb, nfeEnvironmentError, type NfeEnvironment } from "./nfe-environment.ts";
+
+import { nfeKeyState, nfeStateCodes } from "./nfe-state.ts";
+
 export const nfeNamespace = "http://www.portalfiscal.inf.br/nfe";
 export const nfeNs = { n: nfeNamespace, ds: "http://www.w3.org/2000/09/xmldsig#" };
-export const nfeKeyPattern = /^42[0-9]{18}55[0-9]{22}$/;
+export const nfeKeyPattern = /^(?:35|42)[0-9]{18}55[0-9]{22}$/;
 export const testRecipientName = "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL";
 const canonical = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
 const enveloped = nfeNs.ds + "enveloped-signature";
@@ -14,7 +18,7 @@ const rsaSha1 = nfeNs.ds + "rsa-sha1", sha1 = nfeNs.ds + "sha1";
 export const nfeXmlLimit = 1024 * 1024;
 const schemaBase = "https://fiscalfloow.invalid/nfe-010h-v1.03/";
 let schemas: Record<string, Buffer> | undefined;
-export const nfeError = (code = "invalid-nfe-xml") => new FiscalError(code, "Confira o XML de NF-e 55 de homologação de Santa Catarina.");
+export const nfeError = (code = "invalid-nfe-xml") => new FiscalError(code, "Confira o XML de NF-e 55 de São Paulo ou Santa Catarina no ambiente selecionado.");
 export const xmlEscape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 
 export function openNfeXml(xml: Buffer) {
@@ -56,7 +60,7 @@ export function nfeCheckDigit(first43: string) {
   return String(digit >= 10 ? 0 : digit);
 }
 
-export function nfeInfo(doc: XmlDocument) {
+export function nfeInfo(doc: XmlDocument, environment: NfeEnvironment = "HOMOLOGATION") {
   const base = "/n:NFe/n:infNFe";
   const v = (field: string) => xmlValue(doc, base + "/" + field);
   if (doc.find(base, nfeNs).length !== 1 || doc.find("//n:infNFe", nfeNs).length !== 1) throw nfeError();
@@ -65,19 +69,20 @@ export function nfeInfo(doc: XmlDocument) {
   if (!nfeKeyPattern.test(key) || id !== "NFe" + key || nfeCheckDigit(key.slice(0, 43)) !== key[43] ||
       !/^\d{14}$/.test(cnpj) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/.test(issuedAt) || !Number.isFinite(Date.parse(issuedAt)) ||
       !/^\d{1,3}$/.test(series) || Number(series) > 889 || !/^[1-9]\d{0,8}$/.test(number) || !/^\d{8}$/.test(numericCode)) throw nfeError();
-  const expected = "42" + issuedAt.slice(2, 4) + issuedAt.slice(5, 7) + cnpj + "55" + series.padStart(3, "0") + number.padStart(9, "0") + "1" + numericCode;
+  const state = nfeKeyState(key), stateCode = nfeStateCodes[state];
+  const expected = stateCode + issuedAt.slice(2, 4) + issuedAt.slice(5, 7) + cnpj + "55" + series.padStart(3, "0") + number.padStart(9, "0") + "1" + numericCode;
   if (key !== expected + nfeCheckDigit(expected) || v("@versao") !== "4.00" || v("n:ide/n:cDV") !== key[43] ||
-      v("n:ide/n:tpAmb") !== "2" || v("n:ide/n:mod") !== "55" || v("n:ide/n:cUF") !== "42" || v("n:ide/n:tpEmis") !== "1" ||
+      v("n:ide/n:tpAmb") !== nfeTpAmb(environment) || v("n:ide/n:mod") !== "55" || v("n:ide/n:cUF") !== stateCode || v("n:ide/n:tpEmis") !== "1" ||
       v("n:ide/n:tpImp") !== "1" || v("n:ide/n:finNFe") !== "1" || v("n:ide/n:tpNF") !== "1" ||
-      v("n:emit/n:enderEmit/n:UF") !== "SC" || !v("n:emit/n:enderEmit/n:cMun").startsWith("42") ||
-      v("n:dest/n:xNome") !== testRecipientName) throw nfeError("nfe-homologation-only");
-  return { id, key, cnpj, series: Number(series), number: Number(number), issuedAt };
+      v("n:emit/n:enderEmit/n:UF") !== state || !v("n:emit/n:enderEmit/n:cMun").startsWith(stateCode) || !v("n:ide/n:cMunFG").startsWith(stateCode) ||
+      (environment === "HOMOLOGATION" ? v("n:dest/n:xNome") !== testRecipientName : !v("n:dest/n:xNome").trim() || v("n:dest/n:xNome") === testRecipientName)) throw nfeError(nfeEnvironmentError(environment));
+  return { id, key, cnpj, series: Number(series), number: Number(number), issuedAt, state };
 }
 
-export function validateSignedNfe(xml: Buffer) {
+export function validateSignedNfe(xml: Buffer, environment: NfeEnvironment = "HOMOLOGATION") {
   const doc = openNfeXml(xml);
   try {
-    const info = nfeInfo(doc);
+    const info = nfeInfo(doc, environment);
     validateNfeSchema(doc, "NFe");
     const signaturePath = "/n:NFe/ds:Signature", signedInfo = signaturePath + "/ds:SignedInfo", reference = signedInfo + "/ds:Reference";
     const signature = doc.get(signaturePath, nfeNs);
@@ -104,10 +109,10 @@ export function validateSignedNfe(xml: Buffer) {
   } finally { doc.dispose(); }
 }
 
-export function signNfe(xml: Buffer, key: { cnpj: string; fingerprint: string; privateKey: KeyObject | string; publicCert: string }) {
+export function signNfe(xml: Buffer, key: { cnpj: string; fingerprint: string; privateKey: KeyObject | string; publicCert: string }, environment: NfeEnvironment = "HOMOLOGATION") {
   const doc = openNfeXml(xml);
   try {
-    const info = nfeInfo(doc);
+    const info = nfeInfo(doc, environment);
     if (info.cnpj !== key.cnpj) throw nfeError("certificate-holder-mismatch");
     if (doc.find("//ds:Signature", nfeNs).length) throw nfeError("nfe-already-signed");
   } finally { doc.dispose(); }
@@ -116,18 +121,18 @@ export function signNfe(xml: Buffer, key: { cnpj: string; fingerprint: string; p
   signer.addReference({ xpath: "/*[local-name(.)='NFe']/*[local-name(.)='infNFe']", digestAlgorithm: sha1, transforms: [enveloped, canonical] });
   signer.computeSignature(xml.toString("utf8"), { location: { reference: "/*", action: "append" } });
   const signed = Buffer.from(signer.getSignedXml());
-  const info = validateSignedNfe(signed);
+  const info = validateSignedNfe(signed, environment);
   if (info.fingerprint !== key.fingerprint) throw nfeError("certificate-holder-mismatch");
   return { ...info, xml: signed };
 }
 
-export function authorizedNfe(xml: Buffer, protocolXml: string) {
-  const signed = validateSignedNfe(xml);
+export function authorizedNfe(xml: Buffer, protocolXml: string, environment: NfeEnvironment = "HOMOLOGATION") {
+  const signed = validateSignedNfe(xml, environment);
   const protocol = openNfeXml(Buffer.from(protocolXml));
   try {
     const base = "/n:protNFe/n:infProt";
     if (protocol.find(base, nfeNs).length !== 1 || protocol.find("//n:infProt", nfeNs).length !== 1 ||
-        xmlValue(protocol, base + "/n:tpAmb") !== "2" || xmlValue(protocol, base + "/n:chNFe") !== signed.key ||
+        xmlValue(protocol, base + "/n:tpAmb") !== nfeTpAmb(environment) || xmlValue(protocol, base + "/n:chNFe") !== signed.key ||
         xmlValue(protocol, base + "/n:digVal") !== signed.digest || !["100", "150"].includes(xmlValue(protocol, base + "/n:cStat")) ||
         !/^\d{15}$/.test(xmlValue(protocol, base + "/n:nProt")) || !Number.isFinite(Date.parse(xmlValue(protocol, base + "/n:dhRecbto")))) throw nfeError("invalid-nfe-protocol");
     const proc = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="${nfeNamespace}" versao="4.00">` +

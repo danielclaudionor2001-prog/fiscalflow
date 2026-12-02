@@ -11,6 +11,10 @@ import { organizationDocumentView, organizationSubscriberCreate, pagination, rec
 import { lockActiveOrganization } from "./access.ts";
 import { certificateIsCurrent, productionAccess } from "./production-access.ts";
 
+import { nfeStateCodes, supportedNfeState } from "../fiscal/nfe-state.ts";
+import { nfeProductionAccess } from "../fiscal/nfe-production-access.ts";
+import { nfeReadiness } from "../fiscal/nfe-readiness.ts";
+
 const inviteHash = z.string().regex(/^[a-f0-9]{64}$/);
 const companyInput = organizationSubscriberCreate.safeExtend({
   ownerEmail: emailSchema,
@@ -66,7 +70,7 @@ export async function lockManagedCompany(tx: Prisma.TransactionClient, id: strin
   return company;
 }
 
-export function createPlatformRouter(prisma: PrismaClient, cookieName: string, legacyProductionCnpjs?: ReadonlySet<string>) {
+export function createPlatformRouter(prisma: PrismaClient, cookieName: string, legacyProductionCnpjs?: ReadonlySet<string>, nfeOptions: { allowLoopback?: boolean; vaultEnabled?: boolean } = {}) {
   const router = express.Router();
   router.use(authorize(prisma, cookieName, "OWNER"), platformOwnerOnly);
   const json = express.json({ limit: "4kb" });
@@ -177,6 +181,60 @@ export function createPlatformRouter(prisma: PrismaClient, cookieName: string, l
       return updated;
     });
     res.set("Cache-Control", "no-store").json(companyView(company));
+  }));
+
+  // The platform owner's own company may manage its NF-e release without exposing
+  // suspension/invitation controls for the platform account. Lock it exclusively
+  // before requirePlatformOwner's shared lock to avoid concurrent lock upgrades.
+  async function lockNfeCompany(tx: Prisma.TransactionClient, actor: ReturnType<typeof tenantActor>, id: string) {
+    if (id !== actor.organizationId) {
+      await requirePlatformOwner(tx, actor);
+      return lockManagedCompany(tx, id);
+    }
+    await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${id} FOR UPDATE`;
+    await requirePlatformOwner(tx, actor);
+    return tx.organization.findUniqueOrThrow({ where: { id }, select: companySelect });
+  }
+
+  router.get("/companies/:id/nfe-production", asyncRoute(async (req, res) => {
+    const id = parseInput(recordId, req.params.id), actor = tenantActor(res);
+    const view = await prisma.$transaction(async (tx) => {
+      await lockNfeCompany(tx, actor, id);
+      const [access, homologations] = await Promise.all([nfeProductionAccess(tx, id),
+        tx.nfeHomologationDocument.findMany({ where: { organizationId: id, environment: "HOMOLOGATION", status: { in: ["AUTHORIZED", "CANCELLED"] }, protocol: { not: null } },
+          select: { id: true, series: true, number: true, authorizedAt: true, protocol: true }, orderBy: { authorizedAt: "desc" }, take: 100 }),
+      ]);
+      return { ...access, homologations };
+    });
+    res.set("Cache-Control", "no-store").json(view);
+  }));
+  router.post("/companies/:id/nfe-production", limitIssuanceChanges, json, asyncRoute(async (req, res) => {
+    const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
+    if (!req.secure && !(nfeOptions.allowLoopback && local)) throw new RequestError(403, "secure-connection-required");
+    const id = parseInput(recordId, req.params.id), actor = tenantActor(res);
+    const input = parseInput(z.discriminatedUnion("enabled", [
+      z.strictObject({ enabled: z.literal(false) }),
+      z.strictObject({ enabled: z.literal(true), accredited: z.literal(true), pafReviewed: z.literal(true), taxesReviewed: z.literal(true),
+        homologationDocumentId: recordId, accreditationReference: z.string().trim().min(10).max(500).refine(s => !/[\u0000-\u001f]/.test(s)) }),
+    ]), req.body);
+    const view = await prisma.$transaction(async (tx) => {
+      const current = await lockNfeCompany(tx, actor, id);
+      if (!input.enabled) {
+        await tx.nfeProductionRelease.updateMany({ where: { organizationId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+      } else {
+        const company = await tx.organization.findUniqueOrThrow({ where: { id } });
+        const cert = await tx.fiscalCertificate.findUnique({ where: { organizationId: id }, select: { validFrom: true, validUntil: true } });
+        if (current.accessSuspendedAt || current.accessInvitation || !nfeReadiness(company, cert, Boolean(nfeOptions.vaultEnabled)).localReady) throw new RequestError(409, "nfe-company-not-ready");
+        const source = await tx.nfeHomologationDocument.findUnique({ where: { organizationId_id: { organizationId: id, id: input.homologationDocumentId }, environment: "HOMOLOGATION", status: { in: ["AUTHORIZED", "CANCELLED"] }, protocol: { not: null } } });
+        const cnpj = company.cnpj!.replace(/\D/g, "");
+        if (!source || source.accessKey.slice(6, 20) !== cnpj || !supportedNfeState(company.state, company.cityIbgeCode) || !source.accessKey.startsWith(nfeStateCodes[company.state])) throw new RequestError(409, "nfe-homologation-required");
+        const data = { cnpj, homologationDocumentId: source.id, accreditationReference: input.accreditationReference, approvedBy: actor.actorUserId, approvedAt: new Date(), revokedAt: null };
+        await tx.nfeProductionRelease.upsert({ where: { organizationId: id }, create: { organizationId: id, ...data }, update: data });
+      }
+      await recordRegistration(tx, { ...actor, organizationId: id }, "NFE_PRODUCTION_RELEASE", id, "UPDATED");
+      return nfeProductionAccess(tx, id);
+    });
+    res.set("Cache-Control", "no-store").json(view);
   }));
 
   return router;

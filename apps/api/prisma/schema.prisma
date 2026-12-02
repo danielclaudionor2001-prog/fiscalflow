@@ -32,6 +32,9 @@ enum RegistrationEntity {
   FISCAL_CERTIFICATE
   NFE_HOMOLOGATION_DOCUMENT
   NFE_HOMOLOGATION_ACTION
+  NFE_PRODUCTION_DOCUMENT
+  NFE_PRODUCTION_ACTION
+  NFE_PRODUCTION_RELEASE
   PREPARED_DPS
   PRODUCTION_DPS
   RECEIVING_ACCOUNT
@@ -181,6 +184,7 @@ model Organization {
   invoices                Invoice[]
   nfeHomologationDocuments NfeHomologationDocument[]
   nfeHomologationActions NfeHomologationAction[]
+  nfeProductionRelease NfeProductionRelease?
   invoiceSchedules        InvoiceSchedule[]
   automaticInvoiceRuns    AutomaticInvoiceRun[]
   fiscalCertificate       FiscalCertificate?
@@ -409,13 +413,15 @@ model NfeHomologationDocument {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
   actions            NfeHomologationAction[]
+  productionReleases NfeProductionRelease[]
   organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   customer           Customer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, map: "NfeHomologationDocument_customer_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, idempotencyKey])
-  @@unique([organizationId, series, number])
-  @@unique([organizationId, accessKey])
+  @@unique([organizationId, id, environment], map: "NfeDocument_environment_id_key")
+  @@unique([organizationId, environment, series, number], map: "NfeDocument_environment_series_number_key")
+  @@unique([organizationId, environment, accessKey], map: "NfeDocument_environment_accessKey_key")
   @@index([organizationId, createdAt])
 }
 
@@ -445,14 +451,27 @@ model NfeHomologationAction {
   attemptedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  document NfeHomologationDocument? @relation(fields: [organizationId, documentId], references: [organizationId, id], onDelete: Restrict, map: "NfeHomologationAction_document_fkey")
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, map: "NfeHomologationAction_organization_fkey")
+  document NfeHomologationDocument? @relation(fields: [organizationId, documentId, environment], references: [organizationId, id, environment], onDelete: Restrict, map: "NfeHomologationAction_document_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, idempotencyKey])
-  @@unique([organizationId, identifier])
+  @@unique([organizationId, environment, identifier], map: "NfeAction_environment_identifier_key")
   @@index([organizationId, createdAt])
   @@index([organizationId, series, kind, first, last])
+}
+
+// Explicit operational release, independent from NFS-e permission. No default release exists.
+model NfeProductionRelease {
+  organizationId String @id
+  cnpj String @db.VarChar(14)
+  homologationDocumentId String
+  accreditationReference String @db.VarChar(500)
+  approvedBy String
+  approvedAt DateTime @default(now())
+  revokedAt DateTime?
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, map: "NfeProductionRelease_organization_fkey")
+  homologationDocument NfeHomologationDocument @relation(fields: [organizationId, homologationDocumentId], references: [organizationId, id], onDelete: Restrict, map: "NfeProductionRelease_document_fkey")
 }
 
 model InvoiceSchedule {

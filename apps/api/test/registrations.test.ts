@@ -38,6 +38,7 @@ async function setup(
   productionIssuance?: (cnpj: string, secondCnpj: string) => ProductionIssuanceConfig,
   publicCnpjLookup?: PublicCnpjLookup,
   nfeHomologation?: NfeTransportProvider | false,
+  nfeProduction?: NfeTransportProvider,
 ) {
   const prisma = new PrismaClient();
   const issuer = () => productionIssuance || nfeHomologation !== undefined ? String(randomInt(10 ** 11, 10 ** 12)) + "00" : testCnpj();
@@ -48,7 +49,7 @@ async function setup(
     origin, async () => {}, createAuthRouter(prisma, origin, false), vault ? ["127.0.0.1"] : [],
     createRegistrationsRouter(prisma, origin, false, vault, celcoin?.(testOrganizations[0]), {
       homologation, publicCnpjLookup, productionLookup: productionLookup?.(testOrganizations[0]),
-      nfeHomologation: nfeHomologation || undefined,
+      nfeHomologation: nfeHomologation || undefined, nfeProduction,
       productionIssuance: productionIssuance?.(testOrganizations[0], testOrganizations[1].replace(/[./-]/g, "")),
     }),
   );
@@ -74,6 +75,7 @@ async function setup(
         prisma.supplier.deleteMany({ where: scope }),
         prisma.automaticInvoiceRun.deleteMany({ where: scope }),
         prisma.preparedDps.deleteMany({ where: scope }),
+        prisma.nfeProductionRelease.deleteMany({ where: scope }),
         prisma.nfeHomologationAction.deleteMany({ where: scope }),
         prisma.nfeHomologationDocument.deleteMany({ where: scope }),
         prisma.dpsFiscalTemplate.deleteMany({ where: scope }),
@@ -1327,23 +1329,94 @@ test("a platform owner releases a subscriber once and can stop new production su
   }), 1);
 });
 
-async function setupNfe(t: TestContext, provider: NfeTransportProvider | false) {
+async function setupNfe(t: TestContext, provider: NfeTransportProvider | false, production?: NfeTransportProvider, state: "SP" | "SC" = "SC") {
   const authority = testAuthority();
   const vault = createCertificateVault(randomBytes(32).toString("base64url"), authority.root);
-  const ctx = await setup(t, vault, undefined, undefined, undefined, undefined, undefined, provider);
+  const ctx = await setup(t, vault, undefined, undefined, undefined, undefined, undefined, provider, production);
   const { a, shared, ownerB, b, operator, prisma, login, request } = ctx;
+  const place = state === "SP" ? { state: "SP", cityIbgeCode: "3550308", cityName: "São Paulo", zipCode: "01001000" } : { state: "SC", cityIbgeCode: nfeParty.cityIbgeCode, cityName: nfeParty.cityName, zipCode: nfeParty.zipCode };
   await prisma.organization.update({ where: { id: a.id }, data: { state: "SC", cityIbgeCode: nfeParty.cityIbgeCode, cityName: nfeParty.cityName,
     stateRegistration: nfeParty.stateRegistration, taxRegime: "SIMPLES_NACIONAL", zipCode: nfeParty.zipCode, street: nfeParty.street,
-    addressNumber: nfeParty.addressNumber, neighborhood: nfeParty.neighborhood } });
+    addressNumber: nfeParty.addressNumber, neighborhood: nfeParty.neighborhood, ...place } });
   const customer = await prisma.customer.create({ data: { organizationId: a.id, name: "Destinatário de teste", federalTaxId: "11111111000191",
     state: "SC", cityIbgeCode: nfeParty.cityIbgeCode, cityName: nfeParty.cityName, stateRegistration: nfeParty.stateRegistration,
-    zipCode: nfeParty.zipCode, street: nfeParty.street, addressNumber: nfeParty.addressNumber, neighborhood: nfeParty.neighborhood } });
+    zipCode: nfeParty.zipCode, street: nfeParty.street, addressNumber: nfeParty.addressNumber, neighborhood: nfeParty.neighborhood, ...place } });
   const owner = await login(shared.email, a.cnpj), other = await login(ownerB.email, b.cnpj), writer = await login(operator.email, a.cnpj);
   const cert = authority.issue(a.cnpj);
   assert.equal((await request("/certificates", "PUT", owner, { pfx: cert.pfx.toString("base64"), password: cert.password }, { "If-Match": '"missing"' })).status, 201);
   const input = { ...nfeInput, idempotencyKey: randomUUID(), customerId: customer.id };
   return { ...ctx, owner, other, writer, customer, input, authority, vault };
 }
+
+test("production NF-e separates numbering and tenants, requires audited homologation release, reconciles ambiguity once and supports cancellation", async t => {
+  let productionSends = 0, productionEvents = 0, recover = false;
+  let productionProtocol: string | undefined;
+  const provider = (production: boolean): NfeTransportProvider => async (_binding, _sealed, identity, use, state) => { assert.equal(state, "SP"); return use({ identity, async request(op) {
+    if (op.kind === "lookup") { assert.ok(op.key.startsWith("35")); return production && recover && productionProtocol ? { code: "100", reason: "Fixture local", protocolXml: productionProtocol } : { code: "217", reason: "Fixture local" }; }
+    if (op.kind === "authorize") {
+      const info = validateSignedNfe(Buffer.from(op.xml), production ? "PRODUCTION" : "HOMOLOGATION");
+      const protocolXml = fixtureNfeProtocol(info.key, info.digest).replace("<tpAmb>2", production ? "<tpAmb>1" : "<tpAmb>2");
+      if (production) { productionSends++; productionProtocol = protocolXml; recover = true; throw new Error("Fixture timeout after authorization"); }
+      return { code: "104", reason: "Fixture local", protocolXml };
+    }
+    productionEvents++;
+    return { code: "128", reason: "Fixture local", actionXml: fixtureActionReply(Buffer.from(op.xml), op.actionKind).replace("<tpAmb>2", "<tpAmb>1").replace("<cOrgao>42", "<cOrgao>35") };
+  } }); };
+  const ctx = await setupNfe(t, provider(false), provider(true), "SP");
+  const { owner, other, writer, ownerB, b, a, input, request, prisma } = ctx;
+  // Platform operator lives in another tenant; it cannot create/sign an invoice there by using its ID.
+  await prisma.membership.update({ where: { userId_organizationId: { userId: ownerB.id, organizationId: b.id } }, data: { platformOwner: true } });
+  const admin = `/platform/companies/${a.id}/nfe-production`, homologation = "/nfe-homologation/documents", production = "/nfe-production/documents";
+  const releaseInput = { enabled: true, accredited: true, pafReviewed: true, taxesReviewed: true, homologationDocumentId: "missing", accreditationReference: "Conferencia ficticia local com contador" };
+  assert.equal((await request(`/platform/companies/${b.id}/nfe-production`, "GET", other)).status, 200);
+  assert.equal((await request(`/platform/companies/${b.id}/nfe-production`, "POST", other, { enabled: false })).status, 200);
+  assert.equal((await request(admin, "POST", owner, releaseInput)).status, 403);
+  assert.equal((await request(admin, "POST", other, releaseInput)).status, 409);
+  const draft = await (await request(homologation, "POST", owner, input)).json();
+  const sign = await (await request(`${homologation}/${draft.id}/sign`, "POST", owner, {}, { "If-Match": `"${draft.updatedAt}"` })).json();
+  const h = await (await request(`${homologation}/${draft.id}/submit`, "POST", owner, { confirmHomologation: true }, { "If-Match": `"${sign.updatedAt}"` })).json();
+  assert.equal(h.status, "AUTHORIZED");
+  const prodInput = { ...input, idempotencyKey: randomUUID(), number: draft.number, payment: "15" };
+  assert.equal((await request(production, "POST", writer, prodInput)).status, 403);
+  assert.equal((await request(production, "POST", owner, input)).status, 400);
+  const createdResponse = await request(production, "POST", owner, prodInput);
+  assert.equal(createdResponse.status, 201, await createdResponse.clone().text());
+  const created = await createdResponse.json(), path = `${production}/${created.id}`;
+  assert.equal(created.number, draft.number); assert.equal(created.environment, "PRODUCTION");
+  assert.equal((await request(`${homologation}/${created.id}`, "GET", owner)).status, 404);
+  assert.equal((await request(path, "GET", other)).status, 404);
+  const signedResponse = await request(path + "/sign", "POST", owner, {}, { "If-Match": `"${created.updatedAt}"` });
+  assert.equal(signedResponse.status, 200, await signedResponse.clone().text());
+  const signed = await signedResponse.json(), headers = { "If-Match": `"${signed.updatedAt}"` };
+  assert.equal((await request(path + "/submit", "POST", owner, { confirmHomologation: true }, headers)).status, 400);
+  const denied = await request(path + "/submit", "POST", owner, { confirmProduction: true }, headers);
+  assert.equal(denied.status, 409); assert.equal((await denied.json()).code, "nfe-production-not-released"); assert.equal(productionSends, 0);
+  const release = await request(admin, "POST", other, { ...releaseInput, homologationDocumentId: h.id });
+  assert.equal(release.status, 200, await release.clone().text()); assert.equal((await release.json()).released, true);
+  assert.equal((await (await request("/nfe-production/config", "GET", owner)).json()).transmissionEnabled, true);
+  const first = await request(path + "/submit", "POST", owner, { confirmProduction: true }, headers);
+  assert.equal(first.status, 200, await first.clone().text()); const pending = await first.json(); assert.equal(pending.status, "INDETERMINATE"); assert.equal(productionSends, 1);
+  // Revoke release after an ambiguous response: read-only recovery must remain possible.
+  assert.equal((await request(admin, "POST", other, { enabled: false })).status, 200);
+  const recoveredResponse = await request(path + "/reconcile", "POST", owner, {}, { "If-Match": `"${pending.updatedAt}"` });
+  assert.equal(recoveredResponse.status, 200); const authorized = await recoveredResponse.json();
+  assert.equal(authorized.status, "AUTHORIZED"); assert.equal(productionSends, 1);
+  assert.equal((await request(path + "/pdf", "GET", owner)).status, 200);
+  const actionBase = "/nfe-production/actions";
+  const cancelResponse = await request(actionBase, "POST", owner, { kind: "CANCEL", idempotencyKey: randomUUID(), documentId: created.id, explanation: "Cancelamento ficticio do teste local de producao" });
+  assert.equal(cancelResponse.status, 201); const cancel = await cancelResponse.json();
+  const signedCancel = await (await request(`${actionBase}/${cancel.id}/sign`, "POST", owner, {}, { "If-Match": `"${cancel.updatedAt}"` })).json();
+  assert.equal((await request(`/nfe-homologation/actions/${cancel.id}`, "GET", owner)).status, 404);
+  assert.equal((await request(`${actionBase}/${cancel.id}/submit`, "POST", owner, { confirmProduction: true }, { "If-Match": `"${signedCancel.updatedAt}"` })).status, 409);
+  assert.equal(productionEvents, 0);
+  await request(admin, "POST", other, { ...releaseInput, homologationDocumentId: h.id });
+  const cancelled = await request(`${actionBase}/${cancel.id}/submit`, "POST", owner, { confirmProduction: true }, { "If-Match": `"${signedCancel.updatedAt}"` });
+  assert.equal(cancelled.status, 200, await cancelled.clone().text()); assert.equal((await cancelled.json()).status, "REGISTERED"); assert.equal(productionEvents, 1);
+  assert.equal((await (await request(path, "GET", owner)).json()).status, "CANCELLED");
+  assert.equal(await prisma.invoice.count({ where: { organizationId: a.id } }), 0);
+  assert.equal(await prisma.boleto.count({ where: { organizationId: a.id } }), 0);
+  assert.equal(await prisma.stockMovement.count({ where: { organizationId: a.id } }), 0);
+});
 
 test("NF-e homologation events preserve tenant boundaries, signatures, ranges, audit and cancelled DANFE without real documents", async (t) => {
   let authorized = false, sent = 0;
@@ -1564,7 +1637,7 @@ test("NF-e diagnostic refuses other states and stale certificate versions before
     async checkNfeScStatus() { calls++; throw new Error("Must not call the authority"); },
   } satisfies CertificateVault;
   const { a, b, shared, ownerB, prisma, request, login } = await setup(t, vault);
-  await prisma.organization.update({ where: { id: a.id }, data: { state: "SP", cityIbgeCode: "3550308" } });
+  await prisma.organization.update({ where: { id: a.id }, data: { state: "RJ", cityIbgeCode: "3304557" } });
   await prisma.organization.update({ where: { id: b.id }, data: { state: "SC", cityIbgeCode: "4212809" } });
   const owner = await login(shared.email, a.cnpj), other = await login(ownerB.email, b.cnpj);
   assert.equal((await (await request("/certificates", "GET", owner)).json()).nfeStatusEnabled, undefined);

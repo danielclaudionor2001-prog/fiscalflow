@@ -1,14 +1,16 @@
 import PDFDocument from "pdfkit";
 import bwipjs from "bwip-js";
-import { nfeError, nfeNs, openNfeXml, xmlValue } from "./nfe-xml.ts";
+import { authorizedNfe, nfeError, nfeNs, openNfeXml, xmlValue } from "./nfe-xml.ts";
 
-export function readNfePrint(xml: Buffer) {
+import { nfeTpAmb, nfeEnvironmentError, type NfeEnvironment } from "./nfe-environment.ts";
+
+export function readNfePrint(xml: Buffer, environment: NfeEnvironment = "HOMOLOGATION") {
   const doc = openNfeXml(xml);
   try {
     const prefix = doc.find("/n:nfeProc", nfeNs).length ? "/n:nfeProc" : "";
     const base = prefix + "/n:NFe/n:infNFe";
-    if (doc.find(base, nfeNs).length !== 1 || xmlValue(doc, base + "/n:ide/n:tpAmb") !== "2" ||
-        xmlValue(doc, base + "/n:ide/n:mod") !== "55") throw nfeError("nfe-homologation-only");
+    if (doc.find(base, nfeNs).length !== 1 || xmlValue(doc, base + "/n:ide/n:tpAmb") !== nfeTpAmb(environment) ||
+        xmlValue(doc, base + "/n:ide/n:mod") !== "55") throw nfeError(nfeEnvironmentError(environment));
     const v = (path: string) => xmlValue(doc, base + "/" + path.split("/").map((part) => "n:" + part).join("/"));
     const person = (path: string, addr: string) => ({ name: v(path + "/xNome"), document: v(path + "/CNPJ") || v(path + "/CPF"),
       ie: v(path + "/IE"), ieSt: v(path + "/IEST"), address: [v(path + "/" + addr + "/xLgr"), v(path + "/" + addr + "/nro"), v(path + "/" + addr + "/xCpl")].filter(Boolean).join(", "),
@@ -50,11 +52,19 @@ export function readNfePrint(xml: Buffer) {
   } finally { doc.dispose(); }
 }
 
-export async function danfeHomologationPdf(xml: Buffer, cancelled = false) {
-  const data = readNfePrint(xml);
+export async function danfeHomologationPdf(xml: Buffer, cancelled = false, environment: NfeEnvironment = "HOMOLOGATION") {
+  const data = readNfePrint(xml, environment), test = environment === "HOMOLOGATION";
+  if (data.protocol) {
+    const parsed = openNfeXml(xml);
+    try {
+      const note = parsed.get("/n:nfeProc/n:NFe", nfeNs), protocol = parsed.get("/n:nfeProc/n:protNFe", nfeNs);
+      if (!note || !protocol) throw nfeError("invalid-nfe-protocol");
+      authorizedNfe(Buffer.from(note.canonicalizeToString()), protocol.canonicalizeToString(), environment);
+    } finally { parsed.dispose(); }
+  }
   const barcode = await bwipjs.toBuffer({ bcid: "code128", text: data.key, scale: 3, height: 12, includetext: false, paddingwidth: 10 });
   const doc = new PDFDocument({ size: "A4", margin: 14, bufferPages: true, autoFirstPage: false,
-    info: { Title: "DANFE de homologação - NF-e " + data.number, Author: "Fiscal Floow", Subject: "Sem valor fiscal" } });
+    info: { Title: (test ? "DANFE de homologação - NF-e " : "DANFE - NF-e ") + data.number, Author: "Fiscal Floow", Subject: test ? "Sem valor fiscal" : data.protocol ? "NF-e autorizada" : "Prévia não autorizada" } });
   const chunks: Buffer[] = [];
   const result = new Promise<Buffer>((resolve, reject) => { doc.on("data", (b: Buffer) => chunks.push(b)); doc.once("end", () => resolve(Buffer.concat(chunks))); doc.once("error", reject); });
   const left = 14, width = 567, bottom = 804;
@@ -74,7 +84,7 @@ export async function danfeHomologationPdf(xml: Buffer, cancelled = false) {
     doc.addPage(); y = 14;
     doc.lineWidth(0.5).strokeColor("#222222");
     doc.rect(left, y, width, 29).stroke();
-    text("RECEBEMOS OS PRODUTOS CONSTANTES DA NF-e INDICADA ABAIXO · HOMOLOGAÇÃO, SEM VALOR FISCAL", left + 4, y + 4, width - 100, 6);
+    text("RECEBEMOS OS PRODUTOS CONSTANTES DA NF-e INDICADA ABAIXO" + (test ? " · HOMOLOGAÇÃO, SEM VALOR FISCAL" : ""), left + 4, y + 4, width - 100, 6);
     text(`NF-e ${data.number} · Série ${data.series}`, left + width - 120, y + 16, 116, 7, true);
     y += 34;
     doc.rect(left, y, width, 93).stroke();
@@ -87,8 +97,8 @@ export async function danfeHomologationPdf(xml: Buffer, cancelled = false) {
     doc.image(barcode, 307, y + 4, { width: 269, height: 34 });
     text("CHAVE DE ACESSO", 307, y + 41, 269, 6, true);
     text(data.key.match(/.{1,4}/g)!.join(" "), 307, y + 52, 269, 8, true);
-    text("SEM VALOR FISCAL · AMBIENTE DE HOMOLOGAÇÃO", 307, y + 67, 269, 7, true);
-    text(cancelled ? "CANCELADA EM HOMOLOGAÇÃO" : data.protocol ? `Protocolo: ${data.protocol}` : "PRÉVIA · NÃO AUTORIZADA", 307, y + 80, 269, 7, true);
+    text(test ? "SEM VALOR FISCAL · AMBIENTE DE HOMOLOGAÇÃO" : "Consulta de autenticidade no portal nacional da NF-e", 307, y + 67, 269, 7, true);
+    text(cancelled ? (test ? "CANCELADA EM HOMOLOGAÇÃO" : "NF-e CANCELADA") : data.protocol ? `Protocolo: ${data.protocol}` : "PRÉVIA · NÃO AUTORIZADA", 307, y + 80, 269, 7, true);
     y += 97;
   }
   function room(height: number) { if (y + height > bottom) page(); }
@@ -112,7 +122,7 @@ export async function danfeHomologationPdf(xml: Buffer, cancelled = false) {
     }
   }
   page();
-  fields([["NATUREZA DA OPERAÇÃO", data.nature], ["PROTOCOLO DE AUTORIZAÇÃO · HOMOLOGAÇÃO", data.protocol ? data.protocol + " · " + date(data.authorizedAt) : "PRÉVIA NÃO AUTORIZADA"]]);
+  fields([["NATUREZA DA OPERAÇÃO", data.nature], [test ? "PROTOCOLO DE AUTORIZAÇÃO · HOMOLOGAÇÃO" : "PROTOCOLO DE AUTORIZAÇÃO", data.protocol ? data.protocol + " · " + date(data.authorizedAt) : "PRÉVIA NÃO AUTORIZADA"]]);
   fields([["INSCRIÇÃO ESTADUAL", data.issuer.ie], ["IE DO SUBST. TRIBUTÁRIO", data.issuer.ieSt], ["CNPJ DO EMITENTE", documentNumber(data.issuer.document)], ["REGIME TRIBUTÁRIO · CRT", data.crt], ["REGIME IBS/CBS (RESERVADO)", ""]]);
   section("DESTINATÁRIO / REMETENTE");
   fields([["NOME / RAZÃO SOCIAL", data.recipient.name], ["CNPJ / CPF", documentNumber(data.recipient.document)], ["DATA / HORA DE EMISSÃO", date(data.issuedAt)]]);
@@ -156,9 +166,9 @@ export async function danfeHomologationPdf(xml: Buffer, cancelled = false) {
   const range = doc.bufferedPageRange();
   for (let i = 0; i < range.count; i++) {
     doc.switchToPage(i);
-    doc.save().fillColor("#C5C5C5").opacity(0.18).font("Helvetica-Bold").fontSize(30).rotate(-34, { origin: [120, 530] })
-      .text(cancelled ? "CANCELADA · HOMOLOGAÇÃO" : "HOMOLOGAÇÃO · SEM VALOR FISCAL", 63, 502, { width: 550, lineBreak: false }).restore();
-    doc.fillColor("#333333").font("Helvetica").fontSize(6).text(`Fiscal Floow · DANFE de testes · SEM VALOR FISCAL · Folha ${i + 1}/${range.count}`, left, 816, { width, align: "right", lineBreak: false });
+    if (test || cancelled || !data.protocol) doc.save().fillColor("#C5C5C5").opacity(0.18).font("Helvetica-Bold").fontSize(30).rotate(-34, { origin: [120, 530] })
+      .text(cancelled ? (test ? "CANCELADA · HOMOLOGAÇÃO" : "NF-e CANCELADA") : test ? "HOMOLOGAÇÃO · SEM VALOR FISCAL" : "PRÉVIA NÃO AUTORIZADA", 63, 502, { width: 550, lineBreak: false }).restore();
+    doc.fillColor("#333333").font("Helvetica").fontSize(6).text(`Fiscal Floow · ${test ? "DANFE de testes · SEM VALOR FISCAL" : data.protocol ? "DANFE" : "PRÉVIA NÃO AUTORIZADA"} · Folha ${i + 1}/${range.count}`, left, 816, { width, align: "right", lineBreak: false });
   }
   doc.end(); return result;
 }

@@ -13,6 +13,19 @@ const result = (status = "107") => `<retConsStatServ xmlns="http://www.portalfis
 const envelope = (payload = result()) => `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>` +
   `<nfeResultMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeStatusServico4">${payload}</nfeResultMsg></s:Body></s:Envelope>`;
 
+test("São Paulo status only contacts SEFAZ-SP homologation and binds the response to UF 35", async t => {
+  t.mock.method(https, "request", (url, options, callback) => {
+    assert.equal(url, "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"); assert.equal(options.rejectUnauthorized, true);
+    const req = new EventEmitter(); Object.assign(req, { end(body: string) {
+      assert.match(body, /<cUF>35<\/cUF>/); assert.match(body, /<tpAmb>2<\/tpAmb>/); assert.doesNotMatch(body, /<enviNFe/);
+      const res = Readable.from([Buffer.from(envelope().replace("<cUF>42", "<cUF>35"))]);
+      Object.assign(res, { statusCode: 200, headers: { "content-type": "application/soap+xml" } }); callback(res);
+    } }); return req;
+  });
+  assert.equal((await checkNfeScService(credential, "SP")).state, "SP");
+  assert.throws(() => parseNfeScStatus(Buffer.from(envelope()), "SP"), { code: "invalid-nfe-status-response" });
+});
+
 test("NF-e status distinguishes server availability from rejection in SC homologation", () => {
   const parsed = parseNfeScStatus(Buffer.from(envelope()));
   assert.deepEqual(parsed, { environment: "HOMOLOGATION", state: "SC", status: "107", reason: "Serviço em teste",

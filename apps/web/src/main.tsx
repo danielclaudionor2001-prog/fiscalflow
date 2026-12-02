@@ -42,7 +42,7 @@ const pages = {
   clientes: { label: "Clientes", icon: "clients", description: "Gerencie seus clientes e consulte as notas de cada um." },
   servicos: { label: "Serviços", icon: "services", description: "Organize os serviços, valores padrão e códigos fiscais." },
   "notas-fiscais": { label: "Notas fiscais", icon: "document", description: "Escolha nota de serviço ou de produto, consulte seus documentos e baixe o PDF." },
-  "nfe-produtos": { label: "NF-e de produtos · testes", icon: "document", description: "Prepare NF-e modelo 55 e DANFE em homologação de Santa Catarina." },
+  "nfe-produtos": { label: "NF-e de produtos", icon: "document", description: "Prepare NF-e modelo 55, revise a liberação de SP/SC e baixe XML e DANFE." },
   rascunhos: { label: "Rascunhos", icon: "drafts", description: "Revise as informações das notas e prepare suas DPS." },
   recorrencias: { label: "Recorrências", icon: "repeat", description: "Configure notas mensais e acompanhe as emissões autorizadas por cliente." },
   relatorios: { label: "Relatórios", icon: "report", description: "Consulte e exporte os totais de rascunhos por período." },

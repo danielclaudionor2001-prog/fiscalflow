@@ -42,6 +42,8 @@ async function requireOwner(tx: Prisma.TransactionClient, { organizationId, acto
   if (member?.role !== "OWNER") throw new RequestError(403, "insufficient-role");
 }
 
+import { supportedNfeState } from "./nfe-state.ts";
+
 export function createCertificatesRouter(
   prisma: PrismaClient, cookieName: string, allowLoopback: boolean, vault?: CertificateVault,
   production?: ProductionLookupConfig,
@@ -75,8 +77,8 @@ export function createCertificatesRouter(
     const saved = await prisma.fiscalCertificate.findUnique({
       where: { organizationId, organization: { archivedAt: null } }, select: metadata,
     });
-    const sc = await prisma.organization.count({ where: { id: organizationId, state: "SC", cityIbgeCode: { startsWith: "42" } } });
-    res.json(view(saved, Boolean(vault), canLookup(session), Boolean(vault && sc && session.membership.role === "OWNER")));
+    const supported = await prisma.organization.count({ where: { id: organizationId, OR: [{ state: "SC", cityIbgeCode: { startsWith: "42" } }, { state: "SP", cityIbgeCode: { startsWith: "35" } }] } });
+    res.json(view(saved, Boolean(vault), canLookup(session), Boolean(vault && supported && session.membership.role === "OWNER")));
   }));
 
   router.post("/nfe-homologation-status", manage, express.json({ limit: "1kb", inflate: false }), (req, res, next) => {
@@ -93,11 +95,11 @@ export function createCertificatesRouter(
     if (!vault) throw new RequestError(503, "certificate-unavailable");
     const actor = tenantActor(res);
     const { organizationId } = actor;
-    const { certificate, cnpj } = await prisma.$transaction(async (tx) => {
+    const { certificate, cnpj, state } = await prisma.$transaction(async (tx) => {
       await requireOwner(tx, actor);
       const organization = await tx.organization.findUniqueOrThrow({ where: { id: organizationId },
         select: { cnpj: true, state: true, cityIbgeCode: true } });
-      if (organization.state !== "SC" || !organization.cityIbgeCode?.startsWith("42")) throw new RequestError(409, "nfe-sc-only");
+      if (!supportedNfeState(organization.state, organization.cityIbgeCode)) throw new RequestError(409, "nfe-sc-only");
       if (!organization.cnpj) throw new RequestError(409, "issuer-cnpj-required");
       const certificate = await tx.fiscalCertificate.findUnique({ where: { organizationId },
         select: { version: true, validFrom: true, validUntil: true, fingerprint: true, sealed: true } });
@@ -106,10 +108,10 @@ export function createCertificatesRouter(
       }
       if (certificate.version !== res.locals.nfeCertificateVersion) throw new RequestError(409, "certificate-changed");
       await recordRegistration(tx, actor, "FISCAL_CERTIFICATE", certificate.version, "NFE_HOMOLOGATION_STATUS");
-      return { certificate, cnpj: organization.cnpj.replace(/[./-]/g, "").toUpperCase() };
+      return { certificate, cnpj: organization.cnpj.replace(/[./-]/g, "").toUpperCase(), state: organization.state };
     });
     res.json(await vault.checkNfeScStatus({ organizationId, version: certificate.version }, certificate.sealed,
-      { cnpj, fingerprint: certificate.fingerprint }));
+      { cnpj, fingerprint: certificate.fingerprint }, state));
   }));
 
   router.post("/production-lookup", manage, lookupLimit, express.json({ limit: "1kb", inflate: false }), asyncRoute(async (req, res) => {

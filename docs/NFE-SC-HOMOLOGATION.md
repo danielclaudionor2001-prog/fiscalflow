@@ -1,4 +1,6 @@
-# Santa Catarina: NF-e modelo 55 e DANFE em homologação
+# Registro histórico: primeira etapa de NF-e em SC
+
+> O texto abaixo registra a implementação inicial, restrita à homologação de SC. O escopo atual inclui SP e preparação de produção com bloqueios independentes; consulte [NF-e de produtos — implementação atual](NFE-PRODUTOS.md). As afirmações de ausência de transporte de produção abaixo correspondem à etapa antiga.
 
 ## Escopo implementado
 

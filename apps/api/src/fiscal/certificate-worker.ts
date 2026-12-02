@@ -3,11 +3,15 @@ import { loadHomologationCredential, loadTrustedA1 } from "./certificate.ts";
 import { signHomologationDps, signProductionDps, type DpsEnvironment } from "./documents.ts";
 import { FiscalError } from "./errors.ts";
 import { checkNfeScService } from "./nfe-status.ts";
-import { nfeHomologationTransport, type NfeOperation } from "./nfe-transport.ts";
+import { nfeTransport, type NfeOperation } from "./nfe-transport.ts";
 import { signNfe } from "./nfe-xml.ts";
 import { signNfeAction, type NfeActionKind } from "./nfe-actions.ts";
 import { summarizeSefinProductionNote } from "./sefin.ts";
 import { getSefinProductionNote, sefinProductionTransport, sefinTransport, type SefinTransport } from "./sefin-transport.ts";
+
+import type { NfeEnvironment } from "./nfe-environment.ts";
+
+import type { NfeState } from "./nfe-state.ts";
 
 export type CertificateTask = {
   pfx: Uint8Array;
@@ -17,10 +21,10 @@ export type CertificateTask = {
   cnpj: string;
   unsigned?: Uint8Array;
   environment?: DpsEnvironment;
-  nfeStatus?: { fingerprint: string };
-  nfeSign?: { xml: Uint8Array };
-  nfeActionSign?: { xml: Uint8Array; kind: NfeActionKind };
-  nfeRequest?: { fingerprint: string; operation: NfeOperation };
+  nfeStatus?: { fingerprint: string; state?: NfeState };
+  nfeSign?: { xml: Uint8Array; environment: NfeEnvironment };
+  nfeActionSign?: { xml: Uint8Array; kind: NfeActionKind; environment: NfeEnvironment };
+  nfeRequest?: { fingerprint: string; operation: NfeOperation; environment: NfeEnvironment; state: NfeState };
   sefin?: { fingerprint: string } & (
     | { kind: "homologation"; operation: Parameters<SefinTransport["request"]> }
     | { kind: "production-lookup"; accessKey: string }
@@ -34,23 +38,24 @@ try {
   if (task.nfeActionSign) {
     const key = loadTrustedA1(pfx, task.passphrase, task.roots, task.cnpj, task.intermediates);
     pfx.fill(0);
-    parentPort?.postMessage({ result: signNfeAction(Buffer.from(task.nfeActionSign.xml), task.nfeActionSign.kind, key) });
+    parentPort?.postMessage({ result: signNfeAction(Buffer.from(task.nfeActionSign.xml), task.nfeActionSign.kind, key, task.nfeActionSign.environment) });
   } else if (task.nfeSign) {
     const key = loadTrustedA1(pfx, task.passphrase, task.roots, task.cnpj, task.intermediates);
     pfx.fill(0);
-    parentPort?.postMessage({ result: signNfe(Buffer.from(task.nfeSign.xml), key) });
+    parentPort?.postMessage({ result: signNfe(Buffer.from(task.nfeSign.xml), key, task.nfeSign.environment) });
   } else if (task.nfeRequest) {
+    if (task.nfeRequest.environment === "PRODUCTION" && process.env.NFE_PRODUCTION_ENABLED !== "true") throw new FiscalError("nfe-production-disabled", "O envio NF-e de produção está bloqueado.");
     const credential = loadHomologationCredential(pfx, task.passphrase, task);
     if (credential.fingerprint !== task.nfeRequest.fingerprint) throw new FiscalError("certificate-holder-mismatch", "O A1 mudou.");
     pfx.fill(0);
-    parentPort?.postMessage({ result: await nfeHomologationTransport(credential).request(task.nfeRequest.operation) });
+    parentPort?.postMessage({ result: await nfeTransport(credential, task.nfeRequest.environment, task.nfeRequest.state).request(task.nfeRequest.operation) });
   } else if (task.nfeStatus) {
     const credential = loadHomologationCredential(pfx, task.passphrase, task);
     if (credential.fingerprint !== task.nfeStatus.fingerprint) {
       throw new FiscalError("certificate-holder-mismatch", "O certificado da conexão diverge do cadastro.");
     }
     pfx.fill(0);
-    parentPort?.postMessage({ result: await checkNfeScService(credential) });
+    parentPort?.postMessage({ result: await checkNfeScService(credential, task.nfeStatus.state) });
   } else if (task.sefin) {
     const credential = loadHomologationCredential(pfx, task.passphrase, task);
     if (credential.fingerprint !== task.sefin.fingerprint) {

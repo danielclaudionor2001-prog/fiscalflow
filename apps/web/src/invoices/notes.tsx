@@ -19,7 +19,7 @@ function NoteTypes({ product }: { product: boolean }) {
         <span className="note-type-icon"><Icon name="services" /></span><span className="note-type-copy"><strong>Nota de serviço</strong><span>NFS-e · Serviços prestados, notas avulsas e mensalidades.</span><small>Consultar e preparar NFS-e</small></span><Icon name="arrow" />
       </a>
       <a className="note-type-card" href="#notas-fiscais?tipo=produto" aria-current={product ? "page" : undefined}>
-        <span className="note-type-icon"><Icon name="document" /></span><span className="note-type-copy"><strong>Nota de produto <span className="note-type-tag">Homologação</span></strong><span>NF-e modelo 55 · Mercadorias, XML e DANFE em PDF.</span><small>Testes para empresas de Santa Catarina · Produção indisponível</small></span><Icon name="arrow" />
+        <span className="note-type-icon"><Icon name="document" /></span><span className="note-type-copy"><strong>Nota de produto <span className="note-type-tag">NF-e 55</span></strong><span>NF-e modelo 55 · Mercadorias, XML e DANFE em PDF.</span><small>SP e SC · Homologação e revisão de produção · Liberação por empresa</small></span><Icon name="arrow" />
       </a>
     </nav>
     <p className="note-type-permissions"><Icon name="shield" />As ações seguem seu perfil de acesso. A emissão depende da configuração fiscal e da habilitação da empresa.</p>

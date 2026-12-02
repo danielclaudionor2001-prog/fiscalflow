@@ -27,6 +27,8 @@ services:
         value: "true"
       - key: NFE_HOMOLOGATION_ENABLED
         value: "false"
+      - key: NFE_PRODUCTION_ENABLED
+        value: "false"
       - key: NFSE_PRODUCTION_LOOKUP_CNPJ
         value: "31740370000199"
       - key: NFSE_PRODUCTION_PREPARATION_CNPJ

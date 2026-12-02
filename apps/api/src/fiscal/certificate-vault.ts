@@ -12,12 +12,16 @@ import type { signNfe } from "./nfe-xml.ts";
 import type { signNfeAction, NfeActionKind } from "./nfe-actions.ts";
 import type { SefinResponse, SefinTransport } from "./sefin-transport.ts";
 
+import type { NfeEnvironment } from "./nfe-environment.ts";
+
 const nonceBytes = 12;
 const tagBytes = 16;
 const nonceEnd = nonceBytes + tagBytes;
+import type { NfeState } from "./nfe-state.ts";
+
 type Binding = { organizationId: string; version: string };
 export type NfeTransportProvider = <T>(binding: Binding, sealed: Uint8Array, identity: CertificateIdentity,
-  use: (transport: NfeTransport) => Promise<T>) => Promise<T>;
+  use: (transport: NfeTransport) => Promise<T>, state?: NfeState) => Promise<T>;
 type TaskResult = {
   fingerprint: string; validFrom: Date; validUntil: Date;
   signed?: { id: string; xml: Uint8Array };
@@ -155,10 +159,10 @@ export function createCertificateVault(keyValue: string, rootBundle: string, int
       }, 30_000),
     }));
 
-  const withNfeHomologationTransport: NfeTransportProvider = (binding, sealed, identity, use) =>
+  const nfeProvider = (environment: NfeEnvironment): NfeTransportProvider => (binding, sealed, identity, use, state = "SC") =>
     useSefin(binding, sealed, (pfx, passphrase) => use({ identity,
       request: (operation) => runWorker<NfeReply>({ pfx, passphrase, roots, intermediates, cnpj: identity.cnpj,
-        nfeRequest: { fingerprint: identity.fingerprint, operation } }, 30_000),
+        nfeRequest: { fingerprint: identity.fingerprint, operation, environment, state } }, 30_000),
     }));
 
   const lookupProductionNote: ProductionNoteLookup = (binding, sealed, identity, accessKey) =>
@@ -200,21 +204,22 @@ export function createCertificateVault(keyValue: string, rootBundle: string, int
       return useSealed(binding, sealed, (pfx, passphrase) => runTask({ pfx, passphrase, roots, intermediates, cnpj, unsigned, environment }));
     },
     withHomologationTransport,
-    withNfeHomologationTransport,
-    signNfeAction(binding: Binding, sealed: Uint8Array, cnpj: string, xml: Buffer, kind: NfeActionKind) {
+    withNfeHomologationTransport: nfeProvider("HOMOLOGATION"),
+    withNfeProductionTransport: nfeProvider("PRODUCTION"),
+    signNfeAction(binding: Binding, sealed: Uint8Array, cnpj: string, xml: Buffer, kind: NfeActionKind, environment: NfeEnvironment = "HOMOLOGATION") {
       return useSefin(binding, sealed, (pfx, passphrase) => runWorker<ReturnType<typeof signNfeAction>>({
-        pfx, passphrase, roots, intermediates, cnpj, nfeActionSign: { xml, kind },
+        pfx, passphrase, roots, intermediates, cnpj, nfeActionSign: { xml, kind, environment },
       }, 15_000));
     },
-    signNfe(binding: Binding, sealed: Uint8Array, cnpj: string, xml: Buffer) {
+    signNfe(binding: Binding, sealed: Uint8Array, cnpj: string, xml: Buffer, environment: NfeEnvironment = "HOMOLOGATION") {
       return useSefin(binding, sealed, (pfx, passphrase) => runWorker<ReturnType<typeof signNfe>>({
-        pfx, passphrase, roots, intermediates, cnpj, nfeSign: { xml },
+        pfx, passphrase, roots, intermediates, cnpj, nfeSign: { xml, environment },
       }, 15_000));
     },
-    checkNfeScStatus(binding: Binding, sealed: Uint8Array, identity: CertificateIdentity) {
+    checkNfeScStatus(binding: Binding, sealed: Uint8Array, identity: CertificateIdentity, state: NfeState = "SC") {
       return useSefin(binding, sealed, (pfx, passphrase) => runWorker<NfeServiceStatus>({
         pfx, passphrase, roots, intermediates, cnpj: identity.cnpj,
-        nfeStatus: { fingerprint: identity.fingerprint },
+        nfeStatus: { fingerprint: identity.fingerprint, state },
       }, 30_000));
     },
     lookupProductionNote,
