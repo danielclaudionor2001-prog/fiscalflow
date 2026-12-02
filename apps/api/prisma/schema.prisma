@@ -35,6 +35,8 @@ enum RegistrationEntity {
   NFE_PRODUCTION_DOCUMENT
   NFE_PRODUCTION_ACTION
   NFE_PRODUCTION_RELEASE
+  ASSISTANT_CONNECTION
+  ASSISTANT_PROPOSAL
   PREPARED_DPS
   PRODUCTION_DPS
   RECEIVING_ACCOUNT
@@ -185,6 +187,8 @@ model Organization {
   nfeHomologationDocuments NfeHomologationDocument[]
   nfeHomologationActions NfeHomologationAction[]
   nfeProductionRelease NfeProductionRelease?
+  assistantConnection AssistantConnection?
+  assistantProposals AssistantProposal[]
   invoiceSchedules        InvoiceSchedule[]
   automaticInvoiceRuns    AutomaticInvoiceRun[]
   fiscalCertificate       FiscalCertificate?
@@ -472,6 +476,33 @@ model NfeProductionRelease {
   revokedAt DateTime?
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, map: "NfeProductionRelease_organization_fkey")
   homologationDocument NfeHomologationDocument @relation(fields: [organizationId, homologationDocumentId], references: [organizationId, id], onDelete: Restrict, map: "NfeProductionRelease_document_fkey")
+}
+
+// Shared SaaS connection owned by the platform tenant. Only its platform owner configures it.
+model AssistantConnection {
+  organizationId String @id
+  platformScope String @unique @default("PLATFORM")
+  version String
+  sealed Bytes
+  model String
+  connectedAt DateTime @default(now())
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+}
+
+model AssistantProposal {
+  id String @id @default(cuid())
+  organizationId String
+  actorUserId String
+  requestKey String
+  inputHash String
+  status String @default("PENDING")
+  data Json?
+  errorCode String?
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  @@unique([organizationId, actorUserId, requestKey])
+  @@index([organizationId, createdAt])
 }
 
 model InvoiceSchedule {

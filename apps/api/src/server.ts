@@ -1,3 +1,4 @@
+import { createAssistantVault, createOpenAiAssistant } from "./assistant/provider.ts";
 import "dotenv/config";
 import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -118,6 +119,7 @@ const registrationsRouter = createRegistrationsRouter(prisma, webOrigin, secureC
   alternateWebOrigin, homologation, productionLookup, productionIssuance, asaas,
   nfeHomologation: config.data.NFE_HOMOLOGATION_ENABLED ? vault?.withNfeHomologationTransport : undefined,
   nfeProduction: config.data.NFE_PRODUCTION_ENABLED ? vault?.withNfeProductionTransport : undefined,
+  assistant: { provider: createOpenAiAssistant(), vault: createAssistantVault(process.env.ASSISTANT_CREDENTIAL_KEY || process.env.FISCAL_CERTIFICATE_KEY), apiKey: process.env.ASSISTANT_OPENAI_API_KEY || process.env.OPENAI_API_KEY, model: process.env.ASSISTANT_OPENAI_MODEL || "gpt-4.1-mini" },
 });
 const app = createApp(webOrigins, async () => {
   await prisma.$queryRaw`SELECT 1`;

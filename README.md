@@ -10,6 +10,10 @@ A área **Notas fiscais → Nota de produto** prepara NF-e 55 para São Paulo e 
 
 **Preparação da empresa**, na área de produtos, confere cadastro e validade do A1 sem contatar a SEFAZ; credenciamento e enquadramento em PAF-NFC-e permanecem não verificados. O catálogo preenche produtos compatíveis com o formulário simplificado; perfis tributários fora do escopo exigem XML revisado, sem descartar IBS/CBS ou inventar alíquotas. A revisão mostra os tributos presentes no XML. **Eventos de homologação** prepara, assina e acompanha cancelamento, CC-e e inutilização de números de teste, com XML, auditoria e proteção contra repetição. O mesmo bloqueio de envio protege notas e eventos; produção permanece indisponível.
 
+## Assistente e pastas mensais
+
+**Notas fiscais** e os históricos dos clientes oferecem pastas por mês, com filtros de ano, contagens de todo o histórico e separação dos ambientes de NF-e. O menu **Assistente de IA** recebe texto ou ditado e prepara notas de serviço, orçamentos, ordens de serviço e cadastro de cliente para confirmação humana. Não transmite notas, gera cobranças ou amplia permissões por comando. A proprietária configura a conexão OpenAI no campo seguro; sem chave, o recurso mostra a pendência e não faz chamadas pagas. Consulte [configuração, limites e validação](docs/ASSISTENTE-E-PASTAS.md).
+
 ## Guia do cliente
 
 Em **Recorrências → Emitir mensalidades deste mês**, o proprietário confere um lote de NFS-e reais da competência atual, com descrições e dados fiscais reutilizáveis. Somente mensalidades prontas são enfileiradas após a autorização expressa; modernizações e pendências ficam de fora. A conferência avisa sobre possíveis notas manuais duplicadas e não recria execuções já registradas. A autorização do lote vale só para o mês exibido e preserva as configurações futuras de cada contrato. O painel distingue fila, confirmação pendente, autorização e rejeição da SEFIN.

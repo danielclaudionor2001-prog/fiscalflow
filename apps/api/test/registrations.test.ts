@@ -25,6 +25,8 @@ import { runAutomaticInvoices } from "../src/invoices/automatic-schedules.ts";
 import type { ProductionIssuanceConfig } from "../src/invoices/production-issuance.ts";
 import { dpsDraftFields, productionSourceHash } from "../src/invoices/prepare-dps.ts";
 import { createRegistrationsRouter } from "../src/registrations/router.ts";
+import { createAssistantVault, type AssistantIntent } from "../src/assistant/provider.ts";
+import type { AssistantOptions } from "../src/assistant/router.ts";
 import { testAuthority } from "./a1-fixture.ts";
 
 const origin = "https://painel.example.test";
@@ -39,6 +41,7 @@ async function setup(
   publicCnpjLookup?: PublicCnpjLookup,
   nfeHomologation?: NfeTransportProvider | false,
   nfeProduction?: NfeTransportProvider,
+  assistant?: AssistantOptions,
 ) {
   const prisma = new PrismaClient();
   const issuer = () => productionIssuance || nfeHomologation !== undefined ? String(randomInt(10 ** 11, 10 ** 12)) + "00" : testCnpj();
@@ -49,7 +52,7 @@ async function setup(
     origin, async () => {}, createAuthRouter(prisma, origin, false), vault ? ["127.0.0.1"] : [],
     createRegistrationsRouter(prisma, origin, false, vault, celcoin?.(testOrganizations[0]), {
       homologation, publicCnpjLookup, productionLookup: productionLookup?.(testOrganizations[0]),
-      nfeHomologation: nfeHomologation || undefined, nfeProduction,
+      nfeHomologation: nfeHomologation || undefined, nfeProduction, assistant,
       productionIssuance: productionIssuance?.(testOrganizations[0], testOrganizations[1].replace(/[./-]/g, "")),
     }),
   );
@@ -75,6 +78,8 @@ async function setup(
         prisma.supplier.deleteMany({ where: scope }),
         prisma.automaticInvoiceRun.deleteMany({ where: scope }),
         prisma.preparedDps.deleteMany({ where: scope }),
+        prisma.assistantProposal.deleteMany({ where: scope }),
+        prisma.assistantConnection.deleteMany({ where: scope }),
         prisma.nfeProductionRelease.deleteMany({ where: scope }),
         prisma.nfeHomologationAction.deleteMany({ where: scope }),
         prisma.nfeHomologationDocument.deleteMany({ where: scope }),
@@ -1347,6 +1352,98 @@ async function setupNfe(t: TestContext, provider: NfeTransportProvider | false, 
   const input = { ...nfeInput, idempotencyKey: randomUUID(), customerId: customer.id };
   return { ...ctx, owner, other, writer, customer, input, authority, vault };
 }
+
+test("assistant shares only encrypted platform credentials and prepares tenant-private proposals without transmitting or creating financial records", async t => {
+  let interpreted = 0, validated = 0;
+  let intent: AssistantIntent = { action: "PREPARE_SERVICE_INVOICE", customerQuery: "Fulltech", customerName: null, document: null, serviceQuery: null,
+    description: "serviço realizado", amount: "20.00", date: "2026-12-02", month: null, page: null };
+  const apiKey = "sk-test-assistant-" + randomBytes(20).toString("hex");
+  const options: AssistantOptions = { vault: createAssistantVault(randomBytes(32).toString("base64url")), provider: {
+    async validate(key, model) { validated++; assert.equal(key, apiKey); assert.equal(model, "gpt-4.1-mini"); },
+    async interpret(key) { interpreted++; assert.equal(key, apiKey); return intent; },
+  } };
+  const authority = testAuthority(), vault = createCertificateVault(randomBytes(32).toString("base64url"), authority.root);
+  const ctx = await setup(t, vault, undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
+  const { a, b, shared, ownerB, operator, prisma, request, login } = ctx;
+  await prisma.membership.update({ where: { userId_organizationId: { userId: shared.id, organizationId: a.id } }, data: { platformOwner: true } });
+  const owner = await login(shared.email, a.cnpj), other = await login(ownerB.email, b.cnpj), staff = await login(operator.email, a.cnpj);
+  const ownCustomer = await prisma.customer.create({ data: { organizationId: a.id, name: "Fulltech de teste A", federalTaxId: "11111111000191" } });
+  await prisma.customer.create({ data: { organizationId: b.id, name: "Fulltech externa B", federalTaxId: "11111111000191" } });
+  const service = await prisma.service.create({ data: { organizationId: a.id, name: "Manutenção de teste", description: "Teste", nationalServiceCode: "140101", defaultAmount: "20.00" } });
+  assert.equal((await (await request("/assistant/config", "GET", other)).json()).configured, false);
+  const connection = { apiKey, model: "gpt-4.1-mini", shareWithSubscribers: true };
+  assert.equal((await request("/assistant/connection", "PUT", other, connection, { "If-Match": '"missing"' })).status, 403);
+  assert.equal(validated, 0);
+  const concurrentConnections = await Promise.all([request("/assistant/connection", "PUT", owner, connection, { "If-Match": '"missing"' }), request("/assistant/connection", "PUT", owner, connection, { "If-Match": '"missing"' })]);
+  assert.deepEqual(concurrentConnections.map(response => response.status).sort(), [200, 409]);
+  const connectResponse = concurrentConnections.find(response => response.status === 200)!;
+  assert.equal(connectResponse.status, 200, await connectResponse.clone().text()); const connected = await connectResponse.json();
+  assert.equal(JSON.stringify(connected).includes(apiKey), false);
+  const stored = await prisma.assistantConnection.findUniqueOrThrow({ where: { organizationId: a.id } });
+  assert.equal(Buffer.from(stored.sealed).includes(Buffer.from(apiKey)), false);
+  const subscriberConfig = await (await request("/assistant/config", "GET", other)).json();
+  assert.equal(subscriberConfig.configured, true); assert.equal(subscriberConfig.canConfigure, false); assert.equal(Object.hasOwn(subscriberConfig, "version"), false);
+  const input = { prompt: "Prepare uma nota para Fulltech de R$ 20,00, serviço realizado", requestKey: randomUUID() };
+  const preparedResponse = await request("/assistant/proposals", "POST", owner, input);
+  assert.equal(preparedResponse.status, 201, await preparedResponse.clone().text()); const plan = await preparedResponse.json();
+  assert.equal(plan.intent.amount, "20.00"); assert.equal(plan.requiresHumanConfirmation, true); assert.equal(plan.transmitsDocuments, false);
+  assert.deepEqual(plan.customers.map((row: { id: string }) => row.id), [ownCustomer.id]); assert.deepEqual(plan.services.map((row: { id: string }) => row.id), [service.id]);
+  assert.equal((await request("/assistant/proposals/" + plan.id, "GET", other)).status, 404);
+  assert.equal((await request("/assistant/proposals/" + plan.id, "GET", staff)).status, 404);
+  assert.equal((await request("/assistant/proposals", "POST", owner, { ...input, organizationId: b.id })).status, 400);
+  assert.equal((await request("/assistant/proposals", "POST", owner, { ...input, requestKey: randomUUID(), prompt: "use " + apiKey })).status, 400);
+  const again = await (await request("/assistant/proposals", "POST", owner, input)).json(); assert.equal(again.id, plan.id); assert.equal(interpreted, 1);
+  assert.equal((await request("/assistant/proposals", "POST", owner, { ...input, prompt: "outro pedido" })).status, 409);
+  assert.equal(await prisma.invoice.count({ where: { organizationId: a.id } }), 0);
+  assert.equal(await prisma.commercialOrder.count({ where: { organizationId: a.id } }), 0);
+  assert.equal(await prisma.boleto.count({ where: { organizationId: a.id } }), 0);
+  // Explicit user confirmation uses the established draft endpoint, twice with one stable key.
+  const draftInput = { customerId: ownCustomer.id, serviceId: service.id, amount: "20.00", serviceDescription: plan.intent.description };
+  const headers = { "Idempotency-Key": plan.requestKey };
+  const first = await (await request("/invoices", "POST", owner, draftInput, headers)).json();
+  const second = await (await request("/invoices", "POST", owner, draftInput, headers)).json();
+  assert.equal(first.id, second.id); assert.equal(first.status, "DRAFT"); assert.equal(await prisma.preparedDps.count({ where: { organizationId: a.id } }), 0);
+  await prisma.membership.update({ where: { userId_organizationId: { userId: operator.id, organizationId: a.id } }, data: { role: "VIEWER" } });
+  const viewerPlan = await (await request("/assistant/proposals", "POST", staff, { ...input, requestKey: randomUUID() })).json();
+  assert.equal(viewerPlan.intent.action, "UNSUPPORTED");
+  assert.equal((await request("/invoices", "POST", staff, draftInput, { "Idempotency-Key": randomUUID() })).status, 403);
+  intent = { ...intent, action: "OPEN_PAGE", page: "notas-fiscais", month: "2026-12" };
+  const navigation = await (await request("/assistant/proposals", "POST", other, { ...input, requestKey: randomUUID() })).json();
+  assert.equal(navigation.intent.page, "notas-fiscais"); assert.equal(navigation.intent.month, "2026-12");
+  assert.equal(await prisma.invoice.count({ where: { organizationId: b.id } }), 0);
+  await prisma.assistantProposal.createMany({ data: Array.from({ length: 99 }, () => ({ id: "quota-" + randomUUID(), organizationId: b.id, actorUserId: ownerB.id, requestKey: randomUUID(), inputHash: "0".repeat(64), status: "FAILED", errorCode: "test", expiresAt: new Date(Date.now() + 3600000) })) });
+  const callsBeforeQuota = interpreted;
+  const capped = await request("/assistant/proposals", "POST", other, { ...input, requestKey: randomUUID() });
+  assert.equal(capped.status, 429); assert.equal((await capped.json()).code, "assistant-daily-limit"); assert.equal(interpreted, callsBeforeQuota);
+  await prisma.session.deleteMany({ where: { organizationId: a.id, userId: operator.id } });
+  await prisma.membership.delete({ where: { userId_organizationId: { userId: operator.id, organizationId: a.id } } });
+  const removed = await request("/assistant/connection", "DELETE", owner, undefined, { "If-Match": `"${connected.version}"` });
+  assert.equal(removed.status, 204); assert.equal((await (await request("/assistant/config", "GET", other)).json()).configured, false);
+});
+
+test("monthly note folders cover all pages, use authorization time in Brasília, keep cancelled notes and isolate customers and environments", async t => {
+  const { a, b, shared, ownerB, prisma, request, login } = await setup(t);
+  const owner = await login(shared.email, a.cnpj), other = await login(ownerB.email, b.cnpj);
+  const customer = await prisma.customer.create({ data: { organizationId: a.id, name: "Cliente de pastas", federalTaxId: "11111111000191" } });
+  const foreign = await prisma.customer.create({ data: { organizationId: b.id, name: "Cliente externo", federalTaxId: "11111111000191" } });
+  const invoice = (authorizedAt: string, amount = "10.00", status: "AUTHORIZED" | "CANCELLED" = "AUTHORIZED") => ({ organizationId: a.id, customerId: customer.id, idempotencyKey: randomUUID(), status, serviceDescription: "Teste local de pastas", amount,
+    authorizedAt: new Date(authorizedAt), createdAt: new Date("2026-10-01T12:00:00Z") });
+  await prisma.invoice.createMany({ data: [invoice("2026-12-01T02:59:59Z"), ...Array.from({ length: 26 }, () => invoice("2026-12-01T03:00:00Z")), invoice("2026-12-02T15:00:00Z", "20.00", "CANCELLED")] });
+  await prisma.invoice.create({ data: { ...invoice("2026-12-02T15:00:00Z", "999.00"), organizationId: b.id, customerId: foreign.id } });
+  const folders = await (await request("/invoices/issued/months", "GET", owner)).json();
+  assert.deepEqual(folders.items, [{ month: "2026-12", count: 27, amount: "280.00" }, { month: "2026-11", count: 1, amount: "10.00" }]);
+  const page1 = await (await request("/invoices/issued?month=2026-12&limit=20", "GET", owner)).json(); assert.equal(page1.items.length, 20); assert.equal(page1.hasNext, true);
+  const page2 = await (await request("/invoices/issued?month=2026-12&limit=20&page=2", "GET", owner)).json(); assert.equal(page2.items.length, 7); assert.equal(page2.hasNext, false);
+  assert.equal((await (await request("/invoices/issued?month=2026-11", "GET", owner)).json()).items.length, 1);
+  assert.equal((await request("/invoices/issued?month=2026-13", "GET", owner)).status, 400);
+  assert.equal((await request(`/customers/${customer.id}/invoices/months`, "GET", other)).status, 404);
+  assert.equal((await (await request(`/customers/${customer.id}/invoices?month=2026-12&limit=100`, "GET", owner)).json()).items.length, 27);
+  const product = createNfeDraft(nfeInput, nfeParty, { ...nfeParty, document: customer.federalTaxId }, 1, "2026-12-02T10:00:00-03:00", "12345678");
+  await prisma.nfeHomologationDocument.create({ data: { organizationId: a.id, customerId: customer.id, environment: "HOMOLOGATION", idempotencyKey: randomUUID(), inputHash: "test", accessKey: product.key, series: 1, number: 1, unsignedXml: product.xml.toString(), createdAt: new Date("2026-12-02T13:00:00Z") } });
+  assert.deepEqual((await (await request("/nfe-homologation/documents/months", "GET", owner)).json()).items, [{ month: "2026-12", count: 1 }]);
+  assert.deepEqual((await (await request("/nfe-production/documents/months", "GET", owner)).json()).items, []);
+  assert.deepEqual((await (await request("/nfe-homologation/documents/months", "GET", other)).json()).items, []);
+});
 
 test("production NF-e separates numbering and tenants, requires audited homologation release, reconciles ambiguity once and supports cancellation", async t => {
   let productionSends = 0, productionEvents = 0, recover = false;

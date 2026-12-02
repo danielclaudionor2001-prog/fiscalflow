@@ -4,6 +4,8 @@ import { errorMessage, RegistrationError, useRegistrationResponse, type PageAcce
 import { CollectionHeading, EmptyCollection, EntityTitle, PageCount, StatusPill } from "../collection-ui";
 import { Icon } from "../ui";
 
+import { InvoiceMonthFolders } from "./month-folders";
+
 const statusLabels = {
   DRAFT: "Rascunho",
   QUEUED: "Na fila",
@@ -36,11 +38,13 @@ const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "
 
 const customerInvoicesPath = (id: string) => "customers/" + encodeURIComponent(id) + "/invoices";
 
-export function InvoiceHistoryPage({ customerId, organizationId, role, endSession }: PageAccess & { customerId?: string }) {
+export function InvoiceHistoryPage({ customerId, organizationId, role, endSession, initialMonth }: PageAccess & { customerId?: string; initialMonth?: string }) {
   const canViewBilling = role === "OWNER" || role === "ADMIN" || role === "ACCOUNTANT";
   const request = useRegistrationResponse(organizationId, endSession);
   const path = customerId ? customerInvoicesPath(customerId) : "invoices/issued";
   const [page, setPage] = useState(1);
+  const [month, setMonth] = useState(initialMonth);
+  useEffect(() => { setMonth(initialMonth); setPage(1); }, [initialMonth]);
   const [retry, setRetry] = useState(0);
   const [history, setHistory] = useState<History>();
   const title = customerId ? (history?.customer ? "Notas de " + history.customer.name : "Notas do cliente") : "Notas emitidas";
@@ -53,12 +57,12 @@ export function InvoiceHistoryPage({ customerId, organizationId, role, endSessio
     const controller = new AbortController();
     setHistory(undefined);
     setError("");
-    request(path + "?page=" + page, { signal: controller.signal })
+    request(path + "?page=" + page + (month ? "&month=" + encodeURIComponent(month) : ""), { signal: controller.signal })
       .then((response) => response.json() as Promise<History>)
       .then((data) => { if (!controller.signal.aborted) setHistory(data); })
       .catch((failure) => { if (!controller.signal.aborted) setError(errorMessage(failure)); });
     return () => controller.abort();
-  }, [path, page, request, retry]);
+  }, [path, page, request, retry, month]);
 
   useEffect(() => () => download.current?.abort(), []);
 
@@ -102,6 +106,7 @@ export function InvoiceHistoryPage({ customerId, organizationId, role, endSessio
         <button className="button-secondary" disabled={Boolean(downloading) || (!history && !error)} onClick={() => setRetry((current) => current + 1)}><Icon name="repeat" />Atualizar</button>
         {customerId && <a href="#clientes">Voltar aos clientes</a>}
       </CollectionHeading>
+      <InvoiceMonthFolders organizationId={organizationId} endSession={endSession} path={path + "/months"} value={month} revision={retry} includesPreparations={Boolean(customerId)} onChange={value => { setMonth(value); setPage(1); }} />
       {error && <p className="registry-error" role="alert">{error}</p>}
       {downloadError && <p className="registry-error" role="alert">{downloadError}</p>}
       {(error || downloadError) && <button className="button-secondary" onClick={() => {

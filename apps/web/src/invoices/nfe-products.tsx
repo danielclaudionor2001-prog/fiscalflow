@@ -6,6 +6,8 @@ import "./nfe-products.css";
 import { NfeReadinessPanel, type NfeReadiness } from "./nfe-readiness";
 import { NfeActionsPanel } from "./nfe-actions";
 
+import { InvoiceMonthFolders } from "./month-folders";
+
 type Row = { id: string; accessKey: string; series: number; number: number; status: string; updatedAt: string; protocol?: string;
   responseCode?: string; responseReason?: string; attemptedAt?: string; customer: { name: string } };
 type Details = Row & { summary: { nature: string; issuedAt: string; crt: string; issuer: { name: string; document: string }; recipient: { name: string; document: string };
@@ -70,6 +72,7 @@ function NfeEnvironmentPage({ organizationId, role, endSession, environment }: P
   const statusLabel = (status: string) => production ? (labels[status] ?? status).replace(" de teste", "").replace(" em homologação", "") : labels[status] ?? status;
   const request = useRegistrationRequest(organizationId, endSession), response = useRegistrationResponse(organizationId, endSession);
   const [config, setConfig] = useState<Config>();
+  const [month, setMonth] = useState<string>();
   const [rows, setRows] = useState<Row[]>([]), [page, setPage] = useState(1), [total, setTotal] = useState(0);
   const [reload, setReload] = useState(0), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<"create" | "import" | null>(null), [items, setItems] = useState<Item[]>([newItem()]);
@@ -80,11 +83,11 @@ function NfeEnvironmentPage({ organizationId, role, endSession, environment }: P
   useEffect(() => {
     const controller = new AbortController();
     Promise.all([request<Config>(prefix + "/config", { signal: controller.signal }),
-      request<{ items: Row[]; total: number }>(`${prefix}/documents?page=${page}&limit=20`, { signal: controller.signal })])
+      request<{ items: Row[]; total: number }>(`${prefix}/documents?page=${page}&limit=20${month ? "&month=" + encodeURIComponent(month) : ""}`, { signal: controller.signal })])
       .then(([cfg, list]) => { if (!controller.signal.aborted) { setConfig(cfg); setRows(list.items); setTotal(list.total); } })
       .catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
     return () => controller.abort();
-  }, [request, page, reload, prefix]);
+  }, [request, page, reload, prefix, month]);
   useEffect(() => {
     if (!mode) return;
     const controller = new AbortController();
@@ -215,6 +218,7 @@ function NfeEnvironmentPage({ organizationId, role, endSession, environment }: P
       {["PENDING", "INDETERMINATE"].includes(detail.status) && <p>Uma tentativa já foi registrada. Use a consulta do resultado; este documento não será enviado novamente automaticamente.</p>}
     </section>}
     <section className="registry-card"><div className="nfe-section-heading"><h2>{production ? "Histórico de produção" : "Histórico de testes"} <small>({total})</small></h2><button type="button" className="button-secondary" disabled={busy} onClick={() => { setError(""); setReload((v) => v + 1); }}>Atualizar</button></div>
+      <InvoiceMonthFolders organizationId={organizationId} endSession={endSession} path={prefix + "/documents/months"} value={month} revision={reload} includesPreparations onChange={value => { setMonth(value); setPage(1); }} />
       {config && !rows.length && <div className="nfe-empty"><Icon name="document" /><h3>{production ? "Nenhuma NF-e de produção preparada" : "Nenhuma NF-e de teste preparada"}</h3><p>Os ambientes têm históricos e numeração separados. Preparar não gera cobrança.</p></div>}
       <div className="nfe-test-list">{rows.map((row) => <button type="button" className="nfe-test-row" key={row.id} disabled={busy} onClick={() => { setMode(null); setSelectedId(row.id); setError(""); }}><span><strong>NF-e {row.number} · Série {row.series}</strong><small>{row.customer.name}</small></span><span className={"nfe-status nfe-status-" + row.status.toLowerCase()}>{statusLabel(row.status)}</span><span>Revisar →</span></button>)}</div>
       {(page > 1 || page * 20 < total) && <div className="record-actions registry-pagination"><button type="button" disabled={busy || page === 1} onClick={() => setPage((p) => p - 1)}>Anterior</button><span>Página {page}</span><button type="button" disabled={busy || page * 20 >= total} onClick={() => setPage((p) => p + 1)}>Próxima</button></div>}

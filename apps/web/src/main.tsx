@@ -3,7 +3,7 @@ import { AccountsPage, ManagementPage } from "./commercial/finance";
 import { OrdersPage } from "./commercial/orders";
 import { PublicQuotePage } from "./commercial/quote-express";
 import "./commercial/style.css";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthGate, type SignedIn } from "./auth";
 import { SpreadsheetsPage } from "./spreadsheets/page";
@@ -28,7 +28,10 @@ import "./registrations/style.css";
 import "./workspace.css";
 import "./collections.css";
 
+const AssistantPage = lazy(() => import("./assistant/page").then(module => ({ default: module.AssistantPage })));
+
 const pages = {
+  assistente: { label: "Assistente de IA", icon: "message", description: "Peça por texto ou voz e confira os dados antes de continuar." },
   planilhas: { label: "Planilhas", icon: "report", description: "Importe dados do Excel ou CSV e monte gráficos para analisar a sua planilha." },
   gestao: { label: "Painel gerencial", icon: "report", description: "Compare vendas, custos e movimentações do caixa." },
   produtos: { label: "Produtos e estoque", icon: "services", description: "Cadastre produtos e acompanhe entradas e saídas." },
@@ -57,7 +60,7 @@ const pages = {
 type Page = keyof typeof pages;
 
 const navigationGroups: { title: string; pages: Page[] }[] = [
-  { title: "Painel", pages: ["visao-geral", "gestao", "relatorios", "planilhas"] },
+  { title: "Painel", pages: ["visao-geral", "assistente", "gestao", "relatorios", "planilhas"] },
   { title: "Comercial", pages: ["orcamentos", "ordens-servico", "vendas"] },
   { title: "Fiscal", pages: ["notas-fiscais", "nfe-produtos", "rascunhos", "recorrencias"] },
   { title: "Financeiro", pages: ["contas", "boletos", "recebimento"] },
@@ -197,6 +200,7 @@ function Dashboard({ account, role, platformOwner, organizationId, endSession, r
             organizationId={organizationId} endSession={endSession} />}
           {page === "planilhas" && <SpreadsheetsPage key={organizationId} />}
           {page === "organizacao" && <OrganizationPage role={role} organizationId={organizationId} endSession={endSession} renameOrganization={renameOrganization} />}
+          {page === "assistente" && <Suspense fallback={<p role="status">Abrindo assistente…</p>}><AssistantPage key={organizationId} role={role} organizationId={organizationId} endSession={endSession} /></Suspense>}
           {page === "clientes" && (sendCustomerId
             ? <CustomerDocumentsPage key={organizationId + ":" + sendCustomerId} customerId={sendCustomerId} kind={query.get("tipo")} documentId={query.get("documento")}
                 role={role} organizationId={organizationId} endSession={endSession} />

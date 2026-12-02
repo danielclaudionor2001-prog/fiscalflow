@@ -10,6 +10,9 @@ import { pagination, recordId } from "../registrations/input.ts";
 import { danfsePdf } from "./danfse-pdf.ts";
 import { dpsConferencePdf } from "./dps-pdf.ts";
 
+import { emissionMonthFilter, invoiceMonth, serviceMonthFolders } from "./month-folders.ts";
+
+const historyQuery = pagination.extend({ month: invoiceMonth.optional() });
 const dpsIdInput = z.string().regex(dpsIdPattern);
 const issuedStatuses = ["AUTHORIZED", "CANCEL_REQUESTED", "CANCELLED"] satisfies InvoiceStatus[];
 
@@ -25,10 +28,19 @@ export function createInvoiceHistoryRouter(prisma: PrismaClient, cookieName: str
   const router = express.Router();
   const read = authorize(prisma, cookieName);
 
+  router.get("/invoices/issued/months", read, asyncRoute(async (_req, res) => {
+    res.set("Cache-Control", "no-store").json({ items: await serviceMonthFolders(prisma, tenantActor(res).organizationId) });
+  }));
+  router.get("/customers/:id/invoices/months", read, asyncRoute(async (req, res) => {
+    const customerId = parseInput(recordId, req.params.id), { organizationId } = tenantActor(res);
+    if (!await prisma.customer.count({ where: { id: customerId, organizationId, archivedAt: null } })) throw new RequestError(404, "customer-unavailable");
+    res.set("Cache-Control", "no-store").json({ items: await serviceMonthFolders(prisma, organizationId, customerId) });
+  }));
+
   router.get("/invoices/issued", read, asyncRoute(async (req, res) => {
-    const { page, limit } = parseInput(pagination, req.query);
+    const { page, limit, month } = parseInput(historyQuery, req.query);
     const { organizationId } = tenantActor(res);
-    const scope = { ...visibleInvoices(organizationId, undefined, true), status: { in: issuedStatuses } };
+    const scope = { ...visibleInvoices(organizationId, undefined, true), status: { in: issuedStatuses }, ...emissionMonthFilter(month) };
     const rows = await prisma.invoice.findMany({
       where: scope,
       orderBy: [{ authorizedAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }],
@@ -57,7 +69,7 @@ export function createInvoiceHistoryRouter(prisma: PrismaClient, cookieName: str
 
   router.get("/customers/:id/invoices", read, asyncRoute(async (req, res) => {
     const customerId = parseInput(recordId, req.params.id);
-    const { page, limit } = parseInput(pagination, req.query);
+    const { page, limit, month } = parseInput(historyQuery, req.query);
     const { organizationId } = tenantActor(res);
     const customer = await prisma.customer.findUnique({
       where: { id: customerId, organizationId, archivedAt: null, organization: { archivedAt: null } },
@@ -65,7 +77,7 @@ export function createInvoiceHistoryRouter(prisma: PrismaClient, cookieName: str
     });
     if (!customer) throw new RequestError(404, "customer-unavailable");
     const rows = await prisma.invoice.findMany({
-      where: visibleInvoices(organizationId, customerId),
+      where: { ...visibleInvoices(organizationId, customerId), ...emissionMonthFilter(month) },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip: (page - 1) * limit,
       take: limit + 1,

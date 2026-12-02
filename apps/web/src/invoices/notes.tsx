@@ -139,7 +139,7 @@ export function NotesPage({ access, query }: { access: PageAccess; query: URLSea
         {canManage && <a href="#recorrencias"><Icon name="repeat" />Gerenciar recorrências</a>}
       </nav>
       {mode === "mensal" && canManage && <MonthlySetup key={customer ?? "monthly"} access={access} initialCustomerId={customer} />}
-      <InvoiceHistoryPage {...access} />
+      <InvoiceHistoryPage {...access} initialMonth={query.get("mes") ?? undefined} />
     </div>
   );
 }

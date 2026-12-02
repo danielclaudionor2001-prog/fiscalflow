@@ -1,4 +1,5 @@
 const iconPaths = {
+  folder: "M3 7V4h6l2 3h10v13H3z",
   home: "M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z",
   document: "M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6",
   drafts: "M8 5H5v16h13v-3 M9 3h10v13H9z M12 7h4 M12 11h4",

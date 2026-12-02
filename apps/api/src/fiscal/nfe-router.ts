@@ -21,6 +21,8 @@ import { nfeProductionAccess, requireNfeProductionAccess } from "./nfe-productio
 
 import { supportedNfeState, nfeKeyState } from "./nfe-state.ts";
 
+import { emissionMonthFilter, invoiceMonth, productMonthFolders } from "../invoices/month-folders.ts";
+
 const importInput = z.strictObject({ idempotencyKey: z.uuid(), customerId: recordId, xml: z.string().min(1).max(1024 * 1024), taxesReviewed: z.literal(true) });
 const expectedVersion = z.string().regex(/^"[^"]+"$/).transform((s) => s.slice(1, -1)).pipe(z.iso.datetime());
 const routeId = z.object({ id: recordId });
@@ -68,9 +70,12 @@ export function createNfeRouter(prisma: PrismaClient, cookie: string, allowLoopb
     res.json({ preparationEnabled: Boolean(vault), transmissionEnabled: Boolean(transport) && (!production || Boolean(access?.released && access.localReady)), lookupEnabled: Boolean(transport), productionAccess: access, environment, state: org.state,
       companySupported: supportedNfeState(org.state, org.cityIbgeCode), readiness: nfeReadiness(org, certificate, Boolean(vault)) });
   }));
+  router.get("/documents/months", read, asyncRoute(async (_req, res) => {
+    res.set("Cache-Control", "no-store").json({ items: await productMonthFolders(prisma, tenantActor(res).organizationId, environment) });
+  }));
   router.get("/documents", read, asyncRoute(async (req, res) => {
-    const { page, limit } = parseInput(pagination, req.query), { organizationId } = tenantActor(res);
-    const where = { organizationId, environment };
+    const { page, limit, month } = parseInput(pagination.extend({ month: invoiceMonth.optional() }), req.query), { organizationId } = tenantActor(res);
+    const where = { organizationId, environment, ...emissionMonthFilter(month) };
     const [total, items] = await prisma.$transaction([
       prisma.nfeHomologationDocument.count({ where }),
       prisma.nfeHomologationDocument.findMany({ where, select: fields, take: limit, skip: (page - 1) * limit, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),

@@ -1,3 +1,4 @@
+import { createAssistantRouter, type AssistantOptions } from "../assistant/router.ts";
 import { createCommercialCatalogRouter } from "../commercial/catalog.ts";
 import { createOrdersRouter } from "../commercial/orders.ts";
 import { createQuoteExpressRouter } from "../commercial/quote-express.ts";
@@ -72,6 +73,7 @@ export function createRegistrationsRouter(
     asaas?: AsaasGateway;
     nfeHomologation?: NfeTransportProvider;
     nfeProduction?: NfeTransportProvider;
+    assistant?: AssistantOptions;
   } = {},
 ) {
   const { alternateWebOrigin, homologation, productionIssuance } = options;
@@ -84,6 +86,7 @@ export function createRegistrationsRouter(
   const json = express.json({ limit: "16kb" });
   router.use("/webhooks/asaas", createAsaasWebhookRouter(prisma, options.asaas));
   router.use(protectBrowserRequests(alternateWebOrigin ? [webOrigin, alternateWebOrigin] : webOrigin));
+  router.use("/assistant", createAssistantRouter(prisma, cookieName, allowLoopback, options.assistant));
   router.use("/receiving-account/asaas", createAsaasConnectionRouter(prisma, cookieName, "SERVICE", options.asaas));
   router.use("/receiving-account/asaas-production", createAsaasConnectionRouter(prisma, cookieName, "SERVICE", options.asaas, "PRODUCTION"));
   router.use("/platform/receiving-account/asaas", createAsaasConnectionRouter(prisma, cookieName, "SUBSCRIPTION", options.asaas));
